@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { Overview, Provider, RequestRecord } from "@/lib/api";
+import type { Overview, Provider, ProviderPoint, ProvidersSeries, RequestRecord } from "@/lib/api";
 import { json, renderApp, serve } from "@/test/render";
 import { RespanStatus } from "@/components/respan-status";
 import { OverviewPage } from "./overview";
@@ -57,10 +57,48 @@ const record: RequestRecord = {
   error: null,
 };
 
+const point = (over: Partial<ProviderPoint> = {}): ProviderPoint => ({
+  seconds: 60,
+  requests: 2,
+  errors: 0,
+  input_tokens: 900,
+  output_tokens: 120,
+  ttft_ms: 230,
+  tpot_ms: 18.6,
+  throughput_tps: 2,
+  concurrency: 0.4,
+  cache_hit_rate: 0.72,
+  context_tokens: 3200,
+  ttft_samples: 2,
+  tpot_samples: 2,
+  unattributed: 0,
+  ...over,
+});
+
+// Two providers, three minutes: the oldest minute before the gateway
+// started, and the middle one without a call of its own.
+// Three minutes ending now, so each point is labelled by its own.
+const series: ProvidersSeries = {
+  minutes: 3,
+  bucket_seconds: 60,
+  from: new Date(Math.floor(Date.now() / 60_000) * 60_000 - 120_000).toISOString(),
+  providers: [
+    {
+      name: "anthropic",
+      points: [point({ seconds: 0, requests: 0, throughput_tps: null, concurrency: null, ttft_ms: null }), point({ requests: 0, output_tokens: 0, throughput_tps: 0, ttft_ms: null }), point()],
+    },
+    {
+      name: "openai",
+      points: [point({ seconds: 0, requests: 0, throughput_tps: null }), point({ ttft_ms: 640, tpot_ms: 22.5 }), point({ ttft_ms: 610, tpot_ms: 31.2 })],
+    },
+  ],
+};
+
 const api = (over: { providers?: Provider[]; requests?: RequestRecord[] } = {}) =>
   serve({
     "GET /ui/api/overview": () => json(overview),
     "GET /ui/api/providers": () => json({ window: metricsWindow, providers: over.providers ?? [provider] }),
+    "GET /ui/api/providers/series": () => json(series),
     "GET /ui/api/requests": () => json({ requests: over.requests ?? [record] }),
   });
 
@@ -76,6 +114,31 @@ describe("OverviewPage", () => {
     expect(await screen.findByText("1 configured")).toBeInTheDocument();
     expect(screen.getAllByText("anthropic").length).toBeGreaterThan(0);
     expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
+  });
+
+  it("draws a line per provider for each measure, minute by minute", async () => {
+    api();
+    renderApp(<OverviewPage />);
+    expect(await screen.findByText("Per minute, last 30 minutes")).toBeInTheDocument();
+
+    for (const label of [
+      "Time to first token",
+      "Time per output token",
+      "Tokens per second",
+      "Concurrency",
+      "Cache hit",
+      "Context",
+    ]) {
+      expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
+    }
+    // The newest minute of both providers, as each measure reads it.
+    expect(screen.getAllByText("230 ms").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("610 ms").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("19 ms").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("31 ms").length).toBeGreaterThan(0);
+    // A line per provider: its own chart, named for what it shows.
+    expect(screen.getAllByRole("img", { name: /^Time to first token of anthropic/ })).toHaveLength(1);
+    expect(screen.getAllByRole("img", { name: /^Time to first token of openai/ })).toHaveLength(1);
   });
 
   it("teaches the first request and how to add a provider when there is nothing yet", async () => {

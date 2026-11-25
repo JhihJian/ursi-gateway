@@ -14,7 +14,7 @@ import { PageHeader } from "@/components/page-header";
 import { RequestsTable } from "@/components/requests-table";
 import { RespanStatus } from "@/components/respan-status";
 import { StatCard } from "@/components/stat-card";
-import { TrafficChart } from "@/components/traffic-chart";
+import { ProviderMetrics } from "@/components/provider-metrics";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -107,11 +107,11 @@ function ProvidersSummary() {
   );
 }
 
-function RecentRequests() {
+function RecentRequests({ className }: { className?: string }) {
   const { data, isPending } = useRequests();
   if (data?.length === 0) return <NoRequests />;
   return (
-    <Card className="gap-0 overflow-hidden py-0">
+    <Card className={cn("gap-0 overflow-hidden py-0", className)}>
       <div className="flex items-center justify-between border-b px-4 py-3">
         <h2 className="text-sm font-semibold">Recent requests</h2>
         <Button variant="ghost" size="sm" asChild>
@@ -154,11 +154,11 @@ export function OverviewPage() {
       />
       <Stats />
       {data?.respan && <RespanStatus health={data.respan} />}
+      <ProviderMetrics />
       <div className="grid gap-4 lg:grid-cols-3">
-        <TrafficChart className="lg:col-span-2" />
         <ProvidersSummary />
+        <RecentRequests className="lg:col-span-2" />
       </div>
-      <RecentRequests />
     </div>
   );
 }

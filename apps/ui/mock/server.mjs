@@ -510,12 +510,8 @@ function providerStats(name) {
 
 const metricsWindow = { seconds: 300, capped: false };
 
-/** A provider's calls over the metrics window, as the gateway sums them. */
-function windowStats(name) {
-  const now = Date.now();
-  const mine = records.filter(
-    (r) => r.provider === name && r.status !== null && now - Date.parse(r.started_at) <= 300_000,
-  );
+/** What `mine` says over `seconds`, as the gateway sums it. */
+function statsOf(mine, seconds) {
   const sum = (xs, f) => xs.reduce((n, x) => n + f(x), 0);
   const ok = mine.filter((r) => r.status === 200 && r.usage && r.status !== 101);
   const input = sum(ok, (r) => r.usage.input_tokens ?? 0);
@@ -535,14 +531,48 @@ function windowStats(name) {
     tpot_ms: timed.length
       ? sum(timed, (r) => r.duration_ms - r.ttfb_ms) / sum(timed, (r) => r.usage.output_tokens - 1)
       : null,
-    throughput_tps: output / metricsWindow.seconds,
-    concurrency: busy / 1000 / metricsWindow.seconds,
+    throughput_tps: seconds > 0 ? output / seconds : null,
+    concurrency: seconds > 0 ? busy / 1000 / seconds : null,
     cache_hit_rate: input ? cached / input : null,
     context_tokens: ok.length ? input / ok.length : null,
     ttft_samples: streams.length,
     tpot_samples: timed.length,
     unattributed: 0,
   };
+}
+
+/** A provider's calls over the metrics window. */
+function windowStats(name) {
+  const now = Date.now();
+  const mine = records.filter(
+    (r) => r.provider === name && r.status !== null && now - Date.parse(r.started_at) <= 300_000,
+  );
+  return statsOf(mine, metricsWindow.seconds);
+}
+
+/** When the oldest point's minute began, as `/ui/api/providers/series` says. */
+function seriesFrom(minutes) {
+  const now = Date.now();
+  const offset = now % 60_000;
+  return { now, offset, from: now - offset - (minutes - 1) * 60_000 };
+}
+
+/** Each provider's calls, a point a minute on the wall clock, oldest first. */
+function providerSeries(minutes) {
+  const { now, offset, from } = seriesFrom(minutes);
+  return providers.map((p) => ({
+    name: p.name,
+    points: Array.from({ length: minutes }, (_, i) => {
+      const start = from + i * 60_000;
+      const mine = records.filter((r) => {
+        const at = Date.parse(r.started_at);
+        return r.provider === p.name && r.status !== null && at >= start && at < start + 60_000;
+      });
+      // The minute now has run only as far as it has.
+      const seconds = start === now - offset ? Math.round((offset / 1000) * 10) / 10 : 60;
+      return { seconds, ...statsOf(mine, seconds) };
+    }),
+  }));
 }
 
 // --- fake media -------------------------------------------------------------
@@ -1185,6 +1215,15 @@ const routesTable = {
       text: configToml,
       format: "toml",
     }),
+  "GET /ui/api/providers/series": (req, res) => {
+    const minutes = Number(new URL(req.url, "http://x").searchParams.get("minutes") ?? 30) || 30;
+    json(res, 200, {
+      minutes,
+      bucket_seconds: 60,
+      from: new Date(seriesFrom(minutes).from).toISOString(),
+      providers: providerSeries(minutes),
+    });
+  },
   "GET /ui/api/providers": (_req, res) =>
     json(res, 200, {
       window: metricsWindow,

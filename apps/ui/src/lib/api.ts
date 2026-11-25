@@ -123,6 +123,27 @@ export interface Providers {
   providers: Provider[];
 }
 
+/** One minute of a provider's calls, as `/ui/api/providers/series` gives them. */
+export interface ProviderPoint extends ProviderWindowStats {
+  /** The seconds of the minute the gateway covered: 0 before it started. */
+  seconds: number;
+}
+
+/** A provider's points over the series' minutes, oldest first. */
+export interface ProviderSeries {
+  name: string;
+  points: ProviderPoint[];
+}
+
+/** `GET /ui/api/providers/series`: the same numbers as `window`, minute by minute. */
+export interface ProvidersSeries {
+  minutes: number;
+  bucket_seconds: number;
+  /** When the oldest point's minute began, RFC 3339. */
+  from: string;
+  providers: ProviderSeries[];
+}
+
 /** An MCP server the gateway fronts, served to clients at `endpoint`. */
 export interface McpServer {
   name: string;
@@ -509,6 +530,8 @@ export const api = {
   config: (signal?: AbortSignal) => getJson<ConfigView>("/ui/api/config", signal),
   overview: (signal?: AbortSignal) => getJson<Overview>("/ui/api/overview", signal),
   providers: (signal?: AbortSignal) => getJson<Providers>("/ui/api/providers", signal),
+  providerSeries: (minutes: number, signal?: AbortSignal) =>
+    getJson<ProvidersSeries>(`/ui/api/providers/series?minutes=${minutes}`, signal),
   mcpOverview: (signal?: AbortSignal) => getJson<McpOverview>("/ui/api/mcp", signal),
   mcpTools: (name: string, refresh: boolean, signal?: AbortSignal) =>
     getJson<McpTools>(`/ui/api/mcp/${encodeURIComponent(name)}/tools${refresh ? "?refresh=true" : ""}`, signal),

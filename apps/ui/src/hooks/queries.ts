@@ -35,6 +35,15 @@ export function useProviders() {
   });
 }
 
+/** Each provider's numbers, a point a minute, for the last `minutes`. */
+export function useProviderSeries(minutes: number) {
+  return useQuery({
+    queryKey: [...queryKeys.providers, "series", minutes],
+    queryFn: ({ signal }) => api.providerSeries(minutes, signal),
+    refetchInterval: 30_000,
+  });
+}
+
 /** The MCP servers with who uses them; refreshed for their counts. */
 export function useMcpOverview() {
   return useQuery({

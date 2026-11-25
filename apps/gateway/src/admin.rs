@@ -195,6 +195,7 @@ pub fn router(admin: Arc<Admin>, keys: Arc<ClientKeys>) -> Router {
     let api = Router::new()
         .route("/ui/api/overview", get(overview))
         .route("/ui/api/providers", get(providers))
+        .route("/ui/api/providers/series", get(provider_series))
         .route(
             "/ui/api/providers/{name}/models",
             get(provider_models).put(save_provider_models),
@@ -378,6 +379,63 @@ async fn providers(State(admin): State<Arc<Admin>>) -> Json<Value> {
     }))
 }
 
+/// `GET /ui/api/providers/series?minutes=30`: the same numbers as
+/// `/ui/api/providers`' `window`, a minute at a time, oldest first, for a
+/// line per provider. `minutes` is 30 unless given, at most 180.
+///
+/// ```json
+/// {
+///   "minutes": 30, "bucket_seconds": 60,
+///   "from": "2026-10-11T09:00:00.000Z",
+///   "providers": [{
+///     "name": "openai",
+///     "points": [{
+///       "seconds": 60, "requests": 3, "errors": 0,
+///       "input_tokens": 900, "output_tokens": 120,
+///       "ttft_ms": 230, "tpot_ms": 18.6,
+///       "throughput_tps": 2.0, "concurrency": 0.4,
+///       "cache_hit_rate": 0.72, "context_tokens": 3200,
+///       "ttft_samples": 3, "tpot_samples": 3, "unattributed": 0
+///     }]
+///   }]
+/// }
+/// ```
+///
+/// Points sit on wall-clock minutes, the newest being the minute now, and
+/// `from` is when the oldest one began. Each point's `seconds` is the part
+/// of its minute the gateway covered: 0 before it started, and short where
+/// the kept requests (`request_log.history`) reach back only so far. A
+/// minute it did not cover has `null` rates rather than a fast-looking
+/// zero; one it covered without a call has `requests` 0 and rates of 0.
+async fn provider_series(State(admin): State<Arc<Admin>>, Query(q): Query<Series>) -> Json<Value> {
+    let minutes = q.minutes.unwrap_or(30).clamp(1, 180) as u32;
+    let (series, from) = admin.process.log.metrics_series(minutes);
+    let providers: Vec<Value> = admin
+        .providers
+        .iter()
+        .map(|p| {
+            let name = p["name"].as_str().unwrap_or_default();
+            let points: Vec<Value> = (series.iter())
+                .map(|point| {
+                    // `seconds` is the point's own: how much of the minute
+                    // the gateway was up for, so a point before it started
+                    // holds no rates rather than fast ones.
+                    let mut stats = json!(point.stats(name));
+                    stats["seconds"] = json!(point.seconds);
+                    stats
+                })
+                .collect();
+            json!({ "name": name, "points": points })
+        })
+        .collect();
+    Json(json!({
+        "minutes": minutes,
+        "bucket_seconds": crate::requests::BUCKET.as_secs(),
+        "from": rfc3339(from),
+        "providers": providers,
+    }))
+}
+
 /// `GET /ui/api/mcp`: each MCP server (`name`, `transport` (`http` or
 /// `stdio`), `target` (an HTTP server's origin or a stdio server's program name, no path, arguments or environment), `endpoint` (where clients reach
 /// it), `credentials` (`gateway`, `client` or `none`)), its `requests`,
@@ -426,6 +484,12 @@ async fn mcp(State(admin): State<Arc<Admin>>) -> Json<Value> {
 struct Fresh {
     /// Ask the server again rather than answer from the last minute's list.
     refresh: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Series {
+    /// How many minutes of points to draw: 30 unless given, from 1 to 180.
+    minutes: Option<i64>,
 }
 
 /// `GET /ui/api/mcp/{name}/tools[?refresh=true]`: the tools server `name`
@@ -1125,6 +1189,66 @@ mod tests {
         // An unknown provider is 404.
         let (status, _) = send(&app, Method::GET, "/ui/api/providers/nope/models", "").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_provider_s_series_is_a_point_per_minute_oldest_first() {
+        let anthropic = FakeAnthropic::start().await;
+        anthropic.answer(mockllm::Answer::text("hi"));
+        let config = format!(
+            "providers = {{ claude = {{ vendor = 'anthropic', base_url = '{}', key = 'sk-ant' }} }}
+",
+            anthropic.base_url(),
+        );
+        let app = App::new(Config::parse(&config).unwrap_or_else(|e| panic!("{e}")))
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let body = json!({ "model": "claude-x", "max_tokens": 8,
+            "messages": [{ "role": "user", "content": "hi" }] });
+        let (status, _) = send(&app, Method::POST, "/v1/messages", &body.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+        app.gateway().idle().await;
+
+        let (status, series) =
+            send(&app, Method::GET, "/ui/api/providers/series?minutes=5", "").await;
+        assert_eq!(status, StatusCode::OK, "{series}");
+        assert_eq!(series["minutes"], json!(5));
+        assert_eq!(series["bucket_seconds"], json!(60));
+        let points = series["providers"][0]["points"]
+            .as_array()
+            .expect("points")
+            .clone();
+        assert_eq!(points.len(), 5);
+        // The call is in the minute now; the ones before the gateway
+        // started cover no time at all, so they hold no numbers.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let (_, series) = send(&app, Method::GET, "/ui/api/providers/series?minutes=5", "").await;
+        assert!(series["from"].is_string(), "{series}");
+        let points = series["providers"][0]["points"]
+            .as_array()
+            .expect("points")
+            .clone();
+        assert_eq!(points[4]["requests"], json!(1));
+        assert!(
+            points[4]["seconds"].as_f64().unwrap_or_default() > 0.0,
+            "{points:?}"
+        );
+        assert_eq!(points[0]["seconds"], json!(0.0));
+        assert_eq!(points[0]["requests"], json!(0));
+        assert_eq!(points[0]["throughput_tps"], Value::Null);
+        // It asked for five minutes; more than 180 is cut to 180.
+        let (_, long) = send(
+            &app,
+            Method::GET,
+            "/ui/api/providers/series?minutes=900",
+            "",
+        )
+        .await;
+        assert_eq!(long["minutes"], json!(180));
+        assert_eq!(
+            long["providers"][0]["points"].as_array().map(Vec::len),
+            Some(180)
+        );
     }
 
     #[tokio::test]

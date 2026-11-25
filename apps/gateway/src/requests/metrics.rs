@@ -2,7 +2,7 @@
 //! of its calls, and the conditions they ran under.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
@@ -12,6 +12,9 @@ use super::record::Usage;
 /// How far back the provider metrics look, unless the kept requests end
 /// their coverage sooner.
 pub const WINDOW: Duration = Duration::from_secs(300);
+
+/// How much of a provider's history one point of its series covers.
+pub const BUCKET: Duration = Duration::from_secs(60);
 
 /// One kept request, as the metrics take it in.
 #[derive(Debug, Clone)]
@@ -121,26 +124,139 @@ pub(super) fn summarize(
     full: bool,
 ) -> Metrics {
     let now = Instant::now();
-    let mut oldest = Duration::ZERO;
-    let mut accs: HashMap<&str, Acc> = HashMap::new();
-    for sample in samples {
-        let age = now.saturating_duration_since(sample.started);
-        oldest = oldest.max(age);
-        if age > window {
-            continue;
-        }
-        accs.entry(&sample.provider).or_default().add(sample, age);
-    }
+    let oldest = samples
+        .iter()
+        .map(|s| now.saturating_duration_since(s.started))
+        .max()
+        .unwrap_or_default();
     // The numbers reach back a window, or the gateway's whole life. Once
     // the kept requests fill the log, they reach back only to their oldest.
     let reach = window.min(uptime);
     let capped = full && oldest < reach;
-    let covered = if capped { oldest } else { reach };
-    // A tenth of a second is enough to say how far back the numbers reach.
+    // A millimetre past the oldest request, so its own edge falls inside
+    // rather than on the exclusive bound.
+    let covered = if capped {
+        oldest.saturating_add(Duration::from_millis(1)).min(reach)
+    } else {
+        reach
+    };
+    let mut metrics = bucket(samples, now, Span::ending_now(covered), covered);
+    metrics.capped = capped;
+    metrics
+}
+
+/// The ages one point covers: from its older edge (exclusive) to its newer.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    from: Duration,
+    to: Duration,
+}
+
+impl Span {
+    /// The ages of everything that began recently enough to fall in it.
+    fn ending_now(from: Duration) -> Self {
+        Self {
+            from,
+            to: Duration::ZERO,
+        }
+    }
+
+    /// Whether a call that started `age` ago began in it.
+    fn holds(&self, age: Duration) -> bool {
+        age >= self.to && age < self.from
+    }
+
+    /// How much of the time between `began` and `ended` ages falls in it.
+    fn overlap(&self, began: Duration, ended: Duration) -> Duration {
+        began.min(self.from).saturating_sub(ended.max(self.to))
+    }
+}
+
+/// How far back the series looks, and how far into the current wall-clock
+/// minute it has run.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Points {
+    /// One point a minute, the newest one being the minute now.
+    pub count: u32,
+    /// How long the gateway has served.
+    pub uptime: Duration,
+    /// Whether the kept requests are all the log holds: past their oldest,
+    /// nothing is known rather than idle.
+    pub full: bool,
+    /// How long ago the wall-clock minute began, so points sit on minutes
+    /// rather than sliding with the moment they were read.
+    pub offset: Duration,
+}
+
+/// `Points` of [`BUCKET`] each, oldest first: what each provider's calls did
+/// in every minute the gateway covered.
+pub(super) fn series(samples: &[Sample], points: Points) -> Vec<Metrics> {
+    let now = Instant::now();
+    // What the gateway really covered: its own life, and the requests it
+    // still holds, whichever ends first.
+    let oldest = samples
+        .iter()
+        .map(|s| now.saturating_duration_since(s.started))
+        .max()
+        .unwrap_or_default();
+    let reach = if points.full {
+        points
+            .uptime
+            .min(oldest.saturating_add(Duration::from_millis(1)))
+    } else {
+        points.uptime
+    };
+    (0..points.count)
+        .rev()
+        .map(|i| {
+            // The newest point is the minute now, which began `offset` ago.
+            let from = points.offset + BUCKET * i;
+            let to = match i {
+                0 => Duration::ZERO,
+                _ => points.offset + BUCKET * (i - 1),
+            };
+            let span = Span { from, to };
+            // A minute the gateway spent partly stopped, or before it began,
+            // holds only the part it really covered.
+            let covered = from.min(reach).saturating_sub(to);
+            bucket(samples, now, span, covered)
+        })
+        .collect()
+}
+
+/// How long ago the wall-clock minute began, so points sit on minutes.
+pub(super) fn minute_offset() -> Duration {
+    let since_epoch = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    Duration::from_millis((since_epoch.as_millis() % 60_000) as u64)
+}
+
+/// What `samples` say over `span`, whose real coverage was `covered`.
+fn bucket(samples: &[Sample], now: Instant, span: Span, covered: Duration) -> Metrics {
+    let millis = |d: Duration| d.as_millis().try_into().unwrap_or(u64::MAX);
+    // A tenth of a second is enough to say how much time a point holds.
     let seconds = (covered.as_secs_f64() * 10.0).round() / 10.0;
+    let mut accs: HashMap<&str, Acc> = HashMap::new();
+    for sample in samples {
+        let age = now.saturating_duration_since(sample.started);
+        let held = match busy_of(sample, age) {
+            Some((began, ended)) => millis(span.overlap(began, ended)),
+            None => 0,
+        };
+        if !span.holds(age) {
+            // A call that began before the point may still hold the
+            // provider through it, and a slot is all it adds here.
+            if held > 0 {
+                accs.entry(&sample.provider).or_default().busy_ms += held;
+            }
+            continue;
+        }
+        accs.entry(&sample.provider).or_default().add(sample, held);
+    }
     Metrics {
         seconds,
-        capped,
+        capped: false,
         providers: (accs.into_iter())
             .map(|(provider, acc)| (provider.to_owned(), acc.stats(seconds)))
             .collect(),
@@ -167,14 +283,34 @@ struct Acc {
     unattributed: u64,
 }
 
+/// When a call held its provider, as the ages it began and ended at: a
+/// session holds nothing, and a loop's time is its steps' rather than its
+/// tools'.
+fn busy_of(sample: &Sample, age: Duration) -> Option<(Duration, Duration)> {
+    if sample.status == Some(101) {
+        return None;
+    }
+    match sample.duration_ms {
+        // Still in flight: it has held a slot since it began.
+        None => Some((age, Duration::ZERO)),
+        // The loop's steps run from the request's own start, then its tools.
+        Some(duration) if sample.steps > 0 => {
+            let began = age.saturating_sub(Duration::from_millis(duration));
+            Some((began + Duration::from_millis(sample.steps_ms), began))
+        }
+        Some(ms) => Some((age, age.saturating_sub(Duration::from_millis(ms)))),
+    }
+}
+
 impl Acc {
-    fn add(&mut self, sample: &Sample, age: Duration) {
-        let millis = |d: Duration| d.as_millis().try_into().unwrap_or(u64::MAX);
-        let Some(duration) = sample.duration_ms else {
-            // In flight: it occupies a slot, and counts as one.
-            self.busy_ms = self.busy_ms.saturating_add(millis(age));
+    /// Adds `sample`, which held its provider for `held` milliseconds of
+    /// this point.
+    fn add(&mut self, sample: &Sample, held: u64) {
+        self.busy_ms = self.busy_ms.saturating_add(held);
+        // A request still in flight has held a slot, not been served.
+        if sample.duration_ms.is_none() {
             return;
-        };
+        }
         self.requests += 1;
         if sample.failed {
             self.errors += 1;
@@ -184,12 +320,6 @@ impl Acc {
         if sample.status == Some(101) {
             return;
         }
-        // A tool loop's step durations are the model's time alone, without
-        // the tools it waited for.
-        self.busy_ms = self.busy_ms.saturating_add(match sample.steps {
-            0 => duration,
-            _ => sample.steps_ms,
-        });
         if sample.failed {
             return;
         }
@@ -225,6 +355,7 @@ impl Acc {
                     .saturating_add(sample.steps_input_tokens);
             }
         }
+        let duration = sample.duration_ms.unwrap_or_default();
         // Only one call's own stream has a first token and a decode window
         // after it; a loop's steps are not timed apart.
         let (Some(ttfb), true) = (sample.ttfb_ms, sample.steps == 0 && sample.calls == 1) else {
@@ -432,6 +563,143 @@ mod tests {
         assert_eq!(stats.throughput_tps, Some(0.0));
         // The live request's own age: it was in flight the whole window.
         close(stats.concurrency, 7.0 / 300.0);
+    }
+
+    #[test]
+    fn a_series_points_one_minute_at_a_time() {
+        // Half a minute into the minute now: the newest point is the 30
+        // seconds since it began, the ones before it whole minutes.
+        let mut recent = sample("openai", 5_000);
+        recent.usage = Some(Usage {
+            input_tokens: 10,
+            output_tokens: 10,
+            cached_input_tokens: 0,
+            seconds: None,
+        });
+        let older = sample("openai", 65_000);
+        let mut long = sample("openai", 200_000);
+        long.duration_ms = Some(150_000);
+        long.usage = None;
+        let points = series(
+            &[recent, older, long],
+            Points {
+                count: 4,
+                uptime: NOW,
+                full: false,
+                offset: Duration::from_secs(30),
+            },
+        );
+        assert_eq!(points.len(), 4);
+        let stats: Vec<Stats> = (points.iter()).map(|p| p.stats("openai")).collect();
+        // Oldest first, the ages each covers: [150,210) [90,150) [30,90)
+        // [0,30). The long call began in the oldest and held the provider
+        // through the next two; the newest point has run half a minute.
+        assert_eq!(points[0].seconds, 60.0);
+        assert_eq!(points[3].seconds, 30.0);
+        assert_eq!(stats[0].requests, 1, "the call 200 s back");
+        close(stats[0].concurrency, 50.0 / 60.0);
+        close(stats[1].concurrency, 60.0 / 60.0);
+        close(stats[2].concurrency, (40_000.0 + 812.0) / 60_000.0);
+        close(stats[3].concurrency, 0.812 / 30.0);
+        // A request belongs to the minute it began in, not to each it ran
+        // through.
+        assert_eq!(stats[1].requests, 0);
+        assert_eq!(stats[1].throughput_tps, Some(0.0));
+        assert_eq!(stats[2].requests, 1, "the call 65 s back");
+        assert_eq!(stats[3].requests, 1, "the call 5 s back");
+        close(stats[3].throughput_tps, 10.0 / 30.0);
+    }
+
+    #[test]
+    fn a_series_of_a_young_gateway_has_no_numbers_before_it_started() {
+        let points = series(
+            &[sample("openai", 10_000)],
+            Points {
+                count: 3,
+                uptime: Duration::from_secs(90),
+                full: false,
+                offset: Duration::from_secs(30),
+            },
+        );
+        // The oldest point began before the gateway did, so it covers no
+        // time at all; the newest has run the 30 seconds of its minute.
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[0].seconds, 0.0);
+        assert_eq!(points[0].stats("openai").throughput_tps, None);
+        assert_eq!(points[1].seconds, 60.0);
+        assert_eq!(points[2].seconds, 30.0);
+    }
+
+    #[test]
+    fn a_window_whose_kept_requests_ended_at_the_oldest_still_counts_it() {
+        // The log is full and its oldest request is 200 seconds back: that
+        // request is the window's own edge, and it must still count.
+        let old = sample("openai", 200_000);
+        let metrics = summarize(
+            std::slice::from_ref(&old),
+            Duration::from_secs(300),
+            NOW,
+            true,
+        );
+        assert!(metrics.capped);
+        let stats = metrics.stats("openai");
+        assert_eq!(stats.requests, 1);
+        assert_eq!(stats.ttft_samples, 1);
+        assert_eq!(stats.output_tokens, 40);
+    }
+
+    #[test]
+    fn a_full_log_covers_only_what_it_still_holds() {
+        // The log is full and its oldest request is 89 seconds back: the
+        // point that minute belongs to covers 29 of its seconds, not all 60.
+        let points = series(
+            &[sample("openai", 89_000)],
+            Points {
+                count: 3,
+                uptime: Duration::from_secs(3600),
+                full: true,
+                offset: Duration::ZERO,
+            },
+        );
+        assert_eq!(points[0].stats("openai").requests, 1);
+        assert!(
+            (points[0].seconds - 29.0).abs() < 0.1,
+            "{}",
+            points[0].seconds
+        );
+        assert_eq!(points[1].seconds, 60.0);
+        // The minute now has only just begun.
+        assert_eq!(points[2].seconds, 0.0);
+    }
+
+    #[test]
+    fn a_loops_time_starts_at_the_requests_start_not_its_end() {
+        // A 150 s request whose two steps took 100 s of model time: that
+        // time is the request's first 100 s, not its last.
+        let mut looped = sample("openai", 200_000);
+        looped.calls = 2;
+        looped.steps = 2;
+        looped.steps_ms = 100_000;
+        looped.duration_ms = Some(150_000);
+        looped.usage = None;
+        let points = series(
+            &[looped],
+            Points {
+                count: 5,
+                uptime: NOW,
+                full: false,
+                offset: Duration::ZERO,
+            },
+        );
+        // Buckets, oldest first: [180,240) [120,180) [60,120) [0,60) and
+        // the minute that has only just begun. The request ran 50..200 s
+        // ago; its model time 50..150 s ago, so none of it is in the oldest.
+        close(points[0].stats("openai").concurrency, 0.0);
+        close(points[1].stats("openai").concurrency, 30.0 / 60.0);
+        close(points[2].stats("openai").concurrency, 60.0 / 60.0);
+        close(points[3].stats("openai").concurrency, 10.0 / 60.0);
+        assert_eq!(points[0].stats("openai").requests, 1);
+        assert_eq!(points[4].seconds, 0.0);
     }
 
     #[test]

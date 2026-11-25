@@ -215,16 +215,45 @@ impl RequestLog {
     /// [`WINDOW`](metrics::WINDOW): the latency and rate of its calls, and
     /// the conditions they ran under.
     pub fn metrics(&self) -> Metrics {
-        let kept = self.kept();
-        let samples: Vec<Sample> = (kept.recent.iter()).filter_map(|e| Sample::of(e)).collect();
-        let at_capacity = kept.recent.len() >= kept.capacity;
-        drop(kept);
+        let (samples, at_capacity) = self.samples();
         metrics::summarize(
             &samples,
             metrics::WINDOW,
             self.started.elapsed(),
             at_capacity,
         )
+    }
+
+    /// The same, point by point: `minutes` minutes of
+    /// [`BUCKET`](metrics::BUCKET) each, oldest first, with the time the
+    /// oldest point stands for.
+    pub fn metrics_series(&self, minutes: u32) -> (Vec<Metrics>, SystemTime) {
+        let (samples, full) = self.samples();
+        let offset = metrics::minute_offset();
+        let points = metrics::series(
+            &samples,
+            metrics::Points {
+                count: minutes,
+                uptime: self.started.elapsed(),
+                full,
+                offset,
+            },
+        );
+        // The oldest point's minute: the one that began `count - 1` minutes
+        // before the minute now.
+        let back = offset + metrics::BUCKET * minutes.saturating_sub(1);
+        let now = SystemTime::now();
+        (points, now.checked_sub(back).unwrap_or(now))
+    }
+
+    /// Each kept request that reached a provider, and whether the log holds
+    /// all it can.
+    fn samples(&self) -> (Vec<Sample>, bool) {
+        let kept = self.kept();
+        let samples = (kept.recent.iter()).filter_map(|e| Sample::of(e)).collect();
+        let at_capacity = kept.recent.len() >= kept.capacity;
+        drop(kept);
+        (samples, at_capacity)
     }
 
     /// Each request as it starts, changes and finishes, as JSON.

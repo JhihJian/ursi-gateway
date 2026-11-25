@@ -1,8 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useContext } from "react";
 import { api, type Overview, type RequestRecord } from "@/lib/api";
 import { queryKeys } from "@/hooks/queries";
-import { bucketByMinute, type Bucket } from "@/lib/series";
 
 /** How fresh the request list is: streamed, polled, or not yet known. */
 export type LiveMode = "connecting" | "live" | "polling";
@@ -73,10 +72,4 @@ export function useRequests() {
     },
     refetchInterval: mode === "live" ? false : 4000,
   });
-}
-
-/** Per-minute traffic over the last `minutes`, oldest first. */
-export function useTraffic(minutes: number, now: number): Bucket[] {
-  const { data } = useRequests();
-  return useMemo(() => bucketByMinute(data ?? [], minutes, now), [data, minutes, now]);
 }
