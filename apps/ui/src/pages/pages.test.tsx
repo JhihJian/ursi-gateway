@@ -48,10 +48,24 @@ const provider: Provider = {
   avg_latency_ms: 1250,
   input_tokens: 123_456,
   output_tokens: 7_890,
-  input_tps: 123.4,
-  output_tps: 84.6,
-  cache_hit_rate: 0.65,
+  window: {
+    requests: 40,
+    errors: 2,
+    input_tokens: 123_456,
+    output_tokens: 7_890,
+    ttft_ms: 230,
+    tpot_ms: 18.7,
+    throughput_tps: 41.2,
+    concurrency: 0.63,
+    cache_hit_rate: 0.65,
+    context_tokens: 3_200,
+    ttft_samples: 12,
+    tpot_samples: 12,
+    unattributed: 2,
+  },
 };
+
+const metricsWindow = { seconds: 300, capped: false };
 
 const record: RequestRecord = {
   id: "r_000001",
@@ -72,23 +86,44 @@ const record: RequestRecord = {
 
 describe("ProvidersPage", () => {
   it("renders each provider with its formats, credentials and stats", async () => {
-    const keyed = { ...provider, name: "keyed", credentials: "gateway" as const, requests: 0, errors: 0, avg_latency_ms: null, input_tokens: 0, output_tokens: 0, input_tps: null, output_tps: null, cache_hit_rate: null };
-    serve({ "/ui/api/providers": { providers: [provider, keyed] } });
+    const keyed = {
+      ...provider,
+      name: "keyed",
+      credentials: "gateway" as const,
+      requests: 0,
+      errors: 0,
+      avg_latency_ms: null,
+      input_tokens: 0,
+      output_tokens: 0,
+      window: {
+        requests: 0, errors: 0, input_tokens: 0, output_tokens: 0,
+        ttft_ms: null, tpot_ms: null, throughput_tps: null, concurrency: null,
+        cache_hit_rate: null, context_tokens: null,
+        ttft_samples: 0, tpot_samples: 0, unattributed: 0,
+      },
+    };
+    serve({ "/ui/api/providers": { window: metricsWindow, providers: [provider, keyed] } });
     renderPage(<ProvidersPage />);
     expect(await screen.findAllByText("anthropic-messages")).toHaveLength(2);
     // Only the provider without a key of its own says whose it uses.
     expect(screen.getAllByText("No key")).toHaveLength(1);
     expect(screen.getByText("5.0%")).toBeInTheDocument();
     expect(screen.getByText("1.25 s")).toBeInTheDocument();
-    expect(screen.getByText("123 tok/s")).toBeInTheDocument();
-    expect(screen.getByText("84.6 tok/s")).toBeInTheDocument();
+    expect(screen.getByText("230 ms")).toBeInTheDocument();
+    expect(screen.getByText("19 ms")).toBeInTheDocument();
+    expect(screen.getByText("41.2 tok/s")).toBeInTheDocument();
+    expect(screen.getByText("0.63×")).toBeInTheDocument();
     expect(screen.getByText("65%")).toBeInTheDocument();
+    expect(screen.getByText("3,200")).toBeInTheDocument();
+    expect(screen.getAllByText("last 5 min")).toHaveLength(2);
+    // A request that called more than one provider is left out, and said so.
+    expect(screen.getByText(/2 requests called more than one provider/)).toBeInTheDocument();
     // A provider without samples shows a dash, not a zero.
-    expect(screen.getAllByText("—")).toHaveLength(5);
+    expect(screen.getAllByText("—")).toHaveLength(8);
   });
 
   it("teaches how to add a provider when none are configured", async () => {
-    serve({ "/ui/api/providers": { providers: [] } });
+    serve({ "/ui/api/providers": { window: metricsWindow, providers: [] } });
     renderPage(<ProvidersPage />);
     expect(await screen.findByText("No providers configured")).toBeInTheDocument();
   });
@@ -114,7 +149,7 @@ describe("ProvidersPage", () => {
       asked_at: "2026-10-13T09:30:00Z",
     };
     const calls = serveApi({
-      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [provider] }),
       "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
       "GET /ui/api/providers/anthropic/models": () => json(listing),
       "PUT /ui/api/providers/anthropic/models": () => new Response(null, { status: 204 }),
@@ -150,7 +185,7 @@ describe("ProvidersPage", () => {
       included: true,
     }));
     serveApi({
-      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [provider] }),
       "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
       "GET /ui/api/providers/anthropic/models": () =>
         json({ provider: "anthropic", models: many, include: [], exclude: [], took_ms: 5, asked_at: "2026-10-13T09:30:00Z" } satisfies ProviderModels),
@@ -165,7 +200,7 @@ describe("ProvidersPage", () => {
 
   it("says why a provider's models could not be asked", async () => {
     serveApi({
-      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [provider] }),
       "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
       "GET /ui/api/providers/anthropic/models": () =>
         json({ error: { message: "the provider answered 401", type: "upstream_error" } }, 502),
@@ -178,7 +213,7 @@ describe("ProvidersPage", () => {
 
   it("offers a TOML snippet to copy when the config is not a file", async () => {
     serveApi({
-      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [provider] }),
       "GET /ui/api/config": () => json({ source: "environment", path: null, placeholder: "…", text: "", format: "toml" }),
       "GET /ui/api/providers/anthropic/models": () =>
         json({
@@ -240,7 +275,7 @@ describe("RequestsPage", () => {
 describe("RoutesPage", () => {
   it("tells where a typed model would go", async () => {
     serve({
-      "/ui/api/providers": { providers: [provider] },
+      "/ui/api/providers": { window: metricsWindow, providers: [provider] },
       "/ui/api/routes": {
         serve: [{ format: "anthropic-messages", kind: "chat", endpoints: ["POST /v1/messages"] }],
         rules: [],

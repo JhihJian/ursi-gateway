@@ -508,6 +508,43 @@ function providerStats(name) {
   };
 }
 
+const metricsWindow = { seconds: 300, capped: false };
+
+/** A provider's calls over the metrics window, as the gateway sums them. */
+function windowStats(name) {
+  const now = Date.now();
+  const mine = records.filter(
+    (r) => r.provider === name && r.status !== null && now - Date.parse(r.started_at) <= 300_000,
+  );
+  const sum = (xs, f) => xs.reduce((n, x) => n + f(x), 0);
+  const ok = mine.filter((r) => r.status === 200 && r.usage && r.status !== 101);
+  const input = sum(ok, (r) => r.usage.input_tokens ?? 0);
+  const output = sum(ok, (r) => r.usage.output_tokens ?? 0);
+  const cached = sum(ok, (r) => Math.min(r.usage.cached_input_tokens ?? 0, r.usage.input_tokens ?? 0));
+  const busy = sum(mine, (r) => r.duration_ms ?? 0);
+  const streams = ok.filter(
+    (r) => r.stream && !r.steps && r.ttfb_ms > 0 && r.duration_ms > r.ttfb_ms && (r.usage.output_tokens ?? 0) > 0,
+  );
+  const timed = streams.filter((r) => r.usage.output_tokens >= 2);
+  return {
+    requests: mine.length,
+    errors: mine.filter((r) => r.status >= 400).length,
+    input_tokens: input,
+    output_tokens: output,
+    ttft_ms: streams.length ? sum(streams, (r) => r.ttfb_ms) / streams.length : null,
+    tpot_ms: timed.length
+      ? sum(timed, (r) => r.duration_ms - r.ttfb_ms) / sum(timed, (r) => r.usage.output_tokens - 1)
+      : null,
+    throughput_tps: output / metricsWindow.seconds,
+    concurrency: busy / 1000 / metricsWindow.seconds,
+    cache_hit_rate: input ? cached / input : null,
+    context_tokens: ok.length ? input / ok.length : null,
+    ttft_samples: streams.length,
+    tpot_samples: timed.length,
+    unattributed: 0,
+  };
+}
+
 // --- fake media -------------------------------------------------------------
 
 /** A soft gradient PNG, as base64: what gpt-image-1 answers with. */
@@ -1149,7 +1186,14 @@ const routesTable = {
       format: "toml",
     }),
   "GET /ui/api/providers": (_req, res) =>
-    json(res, 200, { providers: providers.map((p) => ({ ...p, ...providerStats(p.name) })) }),
+    json(res, 200, {
+      window: metricsWindow,
+      providers: providers.map((p) => ({
+        ...p,
+        ...providerStats(p.name),
+        window: windowStats(p.name),
+      })),
+    }),
   ...Object.fromEntries(providers.flatMap((p) => [
     [`GET /ui/api/providers/${p.name}/models`, providerModelsHandler(p.name)],
     [`PUT /ui/api/providers/${p.name}/models`, providerModelsHandler(p.name)],

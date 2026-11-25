@@ -73,16 +73,54 @@ export interface Provider {
   kinds: Kind[];
   base_url: string;
   credentials: "gateway" | "client";
+  /** Since the gateway started. */
   requests: number;
   errors: number;
   avg_latency_ms: number | null;
   input_tokens: number;
   output_tokens: number;
-  /** Tokens per second the gateway observed, or null without a streaming sample. */
-  input_tps: number | null;
-  output_tps: number | null;
-  /** Token-weighted share of input read from a cache, or null without tokens. */
+  /** What its kept requests say over the metrics window. */
+  window: ProviderWindowStats;
+}
+
+/** How far back the provider metrics reach. */
+export interface MetricsWindow {
+  /** The seconds covered: the window, the gateway's age or its kept requests, whichever ends first. */
+  seconds: number;
+  /** Whether `request_log.history` ended the coverage, not the window. */
+  capped: boolean;
+}
+
+/** One provider's calls over the metrics window, with the conditions they ran under. */
+export interface ProviderWindowStats {
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  /** Mean milliseconds to the first streamed byte; null without a streaming sample. */
+  ttft_ms: number | null;
+  /** Mean milliseconds per output token after the first; null without a sample. */
+  tpot_ms: number | null;
+  /** Output tokens per second the provider delivered over the window; null without coverage. */
+  throughput_tps: number | null;
+  /** Mean calls in flight over the window; null without coverage. */
+  concurrency: number | null;
+  /** Share of input tokens read from the provider's cache; null without input tokens. */
   cache_hit_rate: number | null;
+  /** Mean input tokens per call; null without a call. */
+  context_tokens: number | null;
+  /** The calls whose first token was timed. */
+  ttft_samples: number;
+  /** The calls whose tokens after the first were timed. */
+  tpot_samples: number;
+  /** Requests left out of the measures: more provider calls than model calls, as a fallback makes. */
+  unattributed: number;
+}
+
+/** `GET /ui/api/providers`: the window the stats cover and the providers in it. */
+export interface Providers {
+  window: MetricsWindow;
+  providers: Provider[];
 }
 
 /** An MCP server the gateway fronts, served to clients at `endpoint`. */
@@ -470,8 +508,7 @@ export async function putJson(path: string, body: unknown): Promise<void> {
 export const api = {
   config: (signal?: AbortSignal) => getJson<ConfigView>("/ui/api/config", signal),
   overview: (signal?: AbortSignal) => getJson<Overview>("/ui/api/overview", signal),
-  providers: (signal?: AbortSignal) =>
-    getJson<{ providers: Provider[] }>("/ui/api/providers", signal).then((r) => r.providers),
+  providers: (signal?: AbortSignal) => getJson<Providers>("/ui/api/providers", signal),
   mcpOverview: (signal?: AbortSignal) => getJson<McpOverview>("/ui/api/mcp", signal),
   mcpTools: (name: string, refresh: boolean, signal?: AbortSignal) =>
     getJson<McpTools>(`/ui/api/mcp/${encodeURIComponent(name)}/tools${refresh ? "?refresh=true" : ""}`, signal),

@@ -6,6 +6,7 @@
 mod count;
 mod edge;
 mod log;
+mod metrics;
 mod record;
 mod recorder;
 

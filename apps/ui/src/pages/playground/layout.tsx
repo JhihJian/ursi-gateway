@@ -64,8 +64,8 @@ function ApiField({
 
 /** Where the last call went, and a link to its record. */
 function LastCall({ record }: { record: RequestRecord }) {
-  const { data: providers } = useProviders();
-  const served = servedBy(record, providers);
+  const { data } = useProviders();
+  const served = servedBy(record, data?.providers);
   return (
     <div className="flex flex-wrap items-center gap-1.5 border-t pt-4 text-xs text-muted-foreground">
       {served.provider && <ServedBadge provider={served.provider} />}

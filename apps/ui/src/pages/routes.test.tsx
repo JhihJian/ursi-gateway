@@ -17,9 +17,12 @@ const provider = (name: string): Provider => ({
   avg_latency_ms: null,
   input_tokens: 0,
   output_tokens: 0,
-  input_tps: null,
-  output_tps: null,
-  cache_hit_rate: null,
+  window: {
+    requests: 0, errors: 0, input_tokens: 0, output_tokens: 0,
+    ttft_ms: null, tpot_ms: null, throughput_tps: null, concurrency: null,
+    cache_hit_rate: null, context_tokens: null,
+    ttft_samples: 0, tpot_samples: 0, unattributed: 0,
+  },
 });
 
 const routes: Routes = {
@@ -71,7 +74,10 @@ const api = (body: Routes, explain: (path: string) => Explained = () => explaine
     "GET /ui/api/routes": () => json(body),
     "GET /ui/api/routes/explain": ({ path }) => json(explain(path)),
     "GET /ui/api/providers": () =>
-      json({ providers: [provider("openai"), provider("anthropic"), provider("groq")] }),
+      json({
+        window: { seconds: 300, capped: false },
+        providers: [provider("openai"), provider("anthropic"), provider("groq")],
+      }),
   });
 
 describe("RoutesPage", () => {

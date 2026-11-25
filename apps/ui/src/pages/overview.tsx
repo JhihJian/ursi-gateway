@@ -60,13 +60,14 @@ function Stats() {
 
 function ProvidersSummary() {
   const { data, isPending, error } = useProviders();
+  const providers = data?.providers;
   return (
     <Card className="gap-4">
       <CardHeader className="flex flex-row items-center justify-between">
         <div className="grid gap-1.5">
           <CardTitle className="text-base">Providers</CardTitle>
           <CardDescription>
-            {data ? `${data.length} configured` : error ? `Couldn't load: ${describeError(error)}` : "Loading…"}
+            {providers ? `${providers.length} configured` : error ? `Couldn't load: ${describeError(error)}` : "Loading…"}
           </CardDescription>
         </div>
         <Button variant="ghost" size="sm" asChild>
@@ -78,12 +79,12 @@ function ProvidersSummary() {
       <CardContent className="grid gap-1">
         {isPending &&
           Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}
-        {data?.length === 0 && (
+        {providers?.length === 0 && (
           <p className="text-sm text-muted-foreground">
             No providers yet. Add one to <code className="text-xs">gateway.toml</code>.
           </p>
         )}
-        {data?.slice(0, 6).map((p) => (
+        {providers?.slice(0, 6).map((p) => (
           <div key={p.name} className="flex items-center gap-3 rounded-md py-2">
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium">{p.name}</div>

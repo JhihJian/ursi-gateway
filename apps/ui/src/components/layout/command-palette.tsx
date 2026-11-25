@@ -21,7 +21,8 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const { setTheme } = useTheme();
-  const { data: providers } = useProviders();
+  const { data } = useProviders();
+  const providers = data?.providers;
   const { data: requests } = useRequests();
 
   useEffect(() => {

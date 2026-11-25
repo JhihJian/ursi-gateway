@@ -55,7 +55,7 @@ pub use network::{NetworkConfig, Proxy};
 
 /// This binary's version, `<本分支版本>U<上游版本>`：`U` 前是本分支的版本，
 /// `U` 后是已同步的上游 `respan-gateway` 版本（规则见仓库根的 AGENTS.md）。
-pub const VERSION: &str = "0.0.1U0.4.0";
+pub const VERSION: &str = "0.0.2U0.4.0";
 
 /// A configuration that cannot be read or composed: what is wrong, and
 /// where.

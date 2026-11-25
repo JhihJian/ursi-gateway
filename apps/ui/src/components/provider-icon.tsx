@@ -35,8 +35,8 @@ export function ProviderIcon({
   vendor?: string | null;
   size?: keyof typeof sizes;
 }) {
-  const { data: providers } = useProviders();
-  const provider = providers?.find((p) => p.name === name);
+  const { data } = useProviders();
+  const provider = data?.providers.find((p) => p.name === name);
   const domain = providerDomain(baseUrl ?? provider?.base_url ?? "");
   const logo = vendorIcon(vendor ?? provider?.vendor, domain);
   const [failedDomain, setFailedDomain] = useState<string>();

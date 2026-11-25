@@ -321,28 +321,61 @@ fn respan_json(report: &respan_gateway_plugin_respan::Report) -> Value {
     })
 }
 
+/// `GET /ui/api/providers`: each provider as configured, with what it has
+/// served since the gateway started and what its kept requests say over the
+/// metrics window: the last five minutes, or less when the kept requests do
+/// not reach back that far (`window.seconds`, `window.capped`).
+///
+/// ```json
+/// {
+///   "window": { "seconds": 300.0, "capped": false },
+///   "providers": [{
+///     "name": "openai", "vendor": "openai",
+///     "formats": ["openai-chat"], "kinds": ["chat"],
+///     "base_url": "https://api.openai.com/v1",
+///     "credentials": "gateway",
+///     "requests": 120, "errors": 1, "avg_latency_ms": 812,
+///     "input_tokens": 40000, "output_tokens": 3000,
+///     "window": {
+///       "requests": 12, "errors": 0,
+///       "input_tokens": 4000, "output_tokens": 300,
+///       "ttft_ms": 230, "tpot_ms": 18.6,
+///       "throughput_tps": 41.2, "concurrency": 0.63,
+///       "cache_hit_rate": 0.72, "context_tokens": 3200,
+///       "ttft_samples": 10, "tpot_samples": 10, "unattributed": 0
+///     }
+///   }]
+/// }
+/// ```
+///
+/// Each provider's `window` is what its calls did there: `ttft_ms` and
+/// `tpot_ms` are means over `ttft_samples` and `tpot_samples`,
+/// `throughput_tps` divides output tokens by the window's seconds, and
+/// `concurrency` is the mean calls in flight. `unattributed` counts the
+/// requests a fallback, a hedge or a retry made more than one call of, left
+/// out of the means and rates. A rate without a sample is `null`, not `0`.
 async fn providers(State(admin): State<Arc<Admin>>) -> Json<Value> {
+    let metrics = admin.process.log.metrics();
     let providers: Vec<Value> = admin
         .providers
         .iter()
         .map(|p| {
             let mut p = p.clone();
-            let stats = admin
-                .process
-                .log
-                .provider_stats(p["name"].as_str().unwrap_or_default());
+            let name = p["name"].as_str().unwrap_or_default().to_owned();
+            let stats = admin.process.log.provider_stats(&name);
             p["requests"] = stats.requests.into();
             p["errors"] = stats.errors.into();
             p["avg_latency_ms"] = stats.avg_latency_ms().into();
             p["input_tokens"] = stats.input_tokens.into();
             p["output_tokens"] = stats.output_tokens.into();
-            p["input_tps"] = stats.avg_input_tps().into();
-            p["output_tps"] = stats.avg_output_tps().into();
-            p["cache_hit_rate"] = stats.cache_hit_rate().into();
+            p["window"] = json!(metrics.stats(&name));
             p
         })
         .collect();
-    Json(json!({ "providers": providers }))
+    Json(json!({
+        "window": { "seconds": metrics.seconds, "capped": metrics.capped },
+        "providers": providers,
+    }))
 }
 
 /// `GET /ui/api/mcp`: each MCP server (`name`, `transport` (`http` or

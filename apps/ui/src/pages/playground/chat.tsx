@@ -148,7 +148,8 @@ function Message({
 
 export function ChatTab() {
   const choice = useModelChoice("chat", "gpt-6-luna");
-  const { data: providers } = useProviders();
+  const { data } = useProviders();
+  const providers = data?.providers;
   const apiChoice = useApiChoice("chat", chatApis);
   const selected = apiChoice.api;
   const [system, setSystem] = useState("");

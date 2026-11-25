@@ -30,10 +30,15 @@ const provider: Provider = {
   avg_latency_ms: 1250,
   input_tokens: 0,
   output_tokens: 0,
-  input_tps: null,
-  output_tps: null,
-  cache_hit_rate: null,
+  window: {
+    requests: 0, errors: 0, input_tokens: 0, output_tokens: 0,
+    ttft_ms: null, tpot_ms: null, throughput_tps: null, concurrency: null,
+    cache_hit_rate: null, context_tokens: null,
+    ttft_samples: 0, tpot_samples: 0, unattributed: 0,
+  },
 };
+
+const metricsWindow = { seconds: 300, capped: false };
 
 const record: RequestRecord = {
   id: "r_000001",
@@ -55,7 +60,7 @@ const record: RequestRecord = {
 const api = (over: { providers?: Provider[]; requests?: RequestRecord[] } = {}) =>
   serve({
     "GET /ui/api/overview": () => json(overview),
-    "GET /ui/api/providers": () => json({ providers: over.providers ?? [provider] }),
+    "GET /ui/api/providers": () => json({ window: metricsWindow, providers: over.providers ?? [provider] }),
     "GET /ui/api/requests": () => json({ requests: over.requests ?? [record] }),
   });
 

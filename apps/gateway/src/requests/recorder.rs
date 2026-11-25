@@ -99,6 +99,7 @@ impl Plugin for Recorder {
             return Ok(());
         }
         if let Some(Tracked(entry)) = px.extensions().get::<Tracked>() {
+            entry.count_call();
             let provider = self.providers.get(px.provider()).cloned();
             entry.record().provider = provider.or_else(|| Some(px.provider().to_owned()));
         }
