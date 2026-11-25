@@ -11,10 +11,11 @@ use respan_gateway_http::http::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use respan_gateway_ws::Limits;
 
 use crate::auth::Client;
-use crate::config::{Auth, ClientKey, Config, Formats, ProviderConfig};
+use crate::config::{Auth, ClientKey, Config, Formats, ModelFilterConfig, ProviderConfig};
 use crate::formats::{KnownFormat, kind};
 use crate::vendors;
 use respan_gateway_plugin_routing::{Routes, Rule, Speaks};
+use respan_gateway_plugin_tool_loop::ToolFilter;
 use respan_gateway_sdk::{Catalog, Model};
 use respan_gateway_vendors::{Network, VendorProvider};
 
@@ -35,6 +36,12 @@ pub struct Upstream {
     pub key_from: String,
     /// The models the config declares of it.
     pub models: Vec<Model>,
+    /// Which of the provider's models the catalog exposes: those its
+    /// `models.include` globs (all, if it names none) but not its
+    /// `models.exclude` globs. Filtering is of the catalog, not of
+    /// access: a call naming `provider/model` outright still reaches the
+    /// provider.
+    pub filter: ToolFilter,
 }
 
 /// One format of a provider: the core provider registered for it.
@@ -138,7 +145,11 @@ fn catalog(upstreams: &[Upstream], config: &Config) -> Result<Arc<Catalog>, Faul
     }
     let catalog = Catalog::default();
     for u in upstreams {
-        catalog.set(&u.name, u.models.iter().cloned());
+        // The config's `models.include`/`exclude` globs hide declared
+        // models from the catalog too, until the provider's first list
+        // brings the filtered rest.
+        let offered = u.models.iter().filter(|m| u.filter.offers(&m.id));
+        catalog.set(&u.name, offered.cloned());
     }
     Ok(Arc::new(catalog))
 }
@@ -429,8 +440,18 @@ fn upstream(
         own_key: key_from.is_some(),
         key_from: key_from.unwrap_or_else(|| "client credentials".to_owned()),
         models: Vec::new(),
+        filter: models_filter(p.models.as_ref()),
         provider,
     })
+}
+
+/// Which of a provider's models the catalog exposes: its `models` filter as
+/// the tool loop's, so the same glob semantics apply.
+fn models_filter(models: Option<&ModelFilterConfig>) -> ToolFilter {
+    match models {
+        Some(m) => ToolFilter::new(m.include.clone(), m.exclude.clone()),
+        None => ToolFilter::default(),
+    }
 }
 
 /// Where a configured key comes from, for a person to read: never the key.

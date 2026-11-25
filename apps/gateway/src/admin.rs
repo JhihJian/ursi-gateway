@@ -33,6 +33,7 @@ use respan_gateway_plugin_routing::{Ask, By, Routes};
 use respan_gateway_plugin_tool_loop::ToolFilter;
 
 mod config;
+mod config_edit;
 
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
@@ -64,6 +65,11 @@ pub struct Admin {
     aggregate: Option<(Vec<String>, ToolFilter)>,
     /// The gateway, which the tools of a server are asked through.
     gateway: Gateway,
+    /// Each provider's models, asked now when the UI lists one; shares the
+    /// serving gateway's catalog, so what the UI shows is what it exposes.
+    models: Arc<crate::models::Models>,
+    /// The configuration file's edits, one at a time.
+    edit_lock: parking_lot::Mutex<()>,
     /// Each server's tools as last asked, for a minute.
     /// Each MCP server's tools as last listed, for a minute.
     tools: moka::sync::Cache<String, Value>,
@@ -153,6 +159,11 @@ impl Admin {
             }),
             aggregate: aggregate.map(|servers| (servers, ToolFilter::default())),
             gateway,
+            models: Arc::new(crate::models::Models::new(
+                &plan.upstreams,
+                plan.routes.clone(),
+            )),
+            edit_lock: parking_lot::Mutex::new(()),
             tools: moka::sync::Cache::builder()
                 .time_to_live(Duration::from_secs(60))
                 .build(),
@@ -175,6 +186,10 @@ pub fn router(admin: Arc<Admin>, keys: Arc<ClientKeys>) -> Router {
     let api = Router::new()
         .route("/ui/api/overview", get(overview))
         .route("/ui/api/providers", get(providers))
+        .route(
+            "/ui/api/providers/{name}/models",
+            get(provider_models).put(save_provider_models),
+        )
         .route("/ui/api/mcp", get(mcp))
         .route("/ui/api/mcp/{name}", get(not_found).put(switch_server))
         .route("/ui/api/mcp/{name}/tools", get(mcp_tools))
@@ -447,6 +462,129 @@ fn switched(admin: &Admin, name: &str, mut listed: Value) -> Value {
         tool["enabled"] = admin.process.switches.tool_on(name, own).into();
     }
     listed
+}
+
+/// `GET /ui/api/providers/{name}/models`: the provider's models, asked of
+/// its vendor now, each card with metadata and whether the config exposes
+/// it (`included`, by its `models.include`/`exclude` globs), the same
+/// filter `/v1/models` and pricing see. The catalog is written as the
+/// listings task writes it.
+///
+/// ```json
+/// {
+///   "provider": "openai",
+///   "models": [{ "id": "gpt-5", "kind": "chat", "context_window": 400000,
+///       "max_output_tokens": 128000, "pricing": { "input": 1.25, "output": 10 },
+///       "capabilities": ["tools"], "included": true }],
+///   "took_ms": 812, "asked_at": "2026-10-13T09:30:00Z"
+/// }
+/// ```
+///
+/// An unknown provider is `404`; one whose vendor speaks no API over HTTP
+/// to list at (such as only passthrough) `409` (`not_listable`); one that
+/// gave no list `502`, its message saying why.
+async fn provider_models(State(admin): State<Arc<Admin>>, Path(name): Path<String>) -> Response {
+    if !admin.providers.iter().any(|p| p["name"] == name.as_str()) {
+        let message = format!("no provider named '{name}'");
+        return auth::error(StatusCode::NOT_FOUND, "not_found_error", &message);
+    }
+    let started = Instant::now();
+    let asked = tokio::time::timeout(crate::models::TIMEOUT, admin.models.collect_one(&name));
+    let models = match asked.await {
+        Ok(Ok(models)) => models,
+        Ok(Err(crate::models::ListOneError::Unknown)) => {
+            let message = format!("no provider named '{name}'");
+            return auth::error(StatusCode::NOT_FOUND, "not_found_error", &message);
+        }
+        Ok(Err(crate::models::ListOneError::NotListable)) => {
+            let message = format!("provider '{name}' has no list of models to ask for");
+            return auth::error(StatusCode::CONFLICT, "not_listable", &message);
+        }
+        Ok(Err(crate::models::ListOneError::Failed(why))) => {
+            return auth::error(StatusCode::BAD_GATEWAY, "upstream_error", &why);
+        }
+        Err(_) => {
+            let why = format!(
+                "it did not list its models within {}s",
+                crate::models::TIMEOUT.as_secs()
+            );
+            return auth::error(StatusCode::GATEWAY_TIMEOUT, "upstream_error", &why);
+        }
+    };
+    let models: Vec<Value> = models
+        .into_iter()
+        .filter_map(|(card, included)| {
+            let mut model = serde_json::to_value(&card).ok()?;
+            model["included"] = included.into();
+            Some(model)
+        })
+        .collect();
+    Json(json!({
+        "provider": name,
+        "models": models,
+        "took_ms": started.elapsed().as_millis() as u64,
+        "asked_at": rfc3339(std::time::SystemTime::now()),
+    }))
+    .into_response()
+}
+
+/// The body of a models save: `{ "include": ["gpt-*"], "exclude": [] }`.
+#[derive(Debug, Deserialize)]
+struct ProviderModels {
+    /// The models to expose, each a glob with `*`; all, if empty.
+    #[serde(default)]
+    include: Vec<String>,
+    /// The models to hide, each a glob with `*`; wins over `include`.
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+/// `PUT /ui/api/providers/{name}/models`: writes the provider's
+/// `models.include`/`exclude` globs into the config file, for a reload to
+/// apply; `204` with no body. An unknown provider is `404`; a config of
+/// no file `409` (`config_unwritable`); a body that says nothing `400`.
+/// It does not reload: the UI calls `POST /ui/api/reload` after saving.
+async fn save_provider_models(
+    State(admin): State<Arc<Admin>>,
+    Path(name): Path<String>,
+    body: Result<Json<ProviderModels>, JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return auth::error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "the body is `{{\"include\": [...], \"exclude\": [...]}}`",
+        );
+    };
+    if !admin.providers.iter().any(|p| p["name"] == name.as_str()) {
+        let message = format!("no provider named '{name}'");
+        return auth::error(StatusCode::NOT_FOUND, "not_found_error", &message);
+    }
+    let Some(path) = admin.source.file_path() else {
+        let message = "the gateway's config comes from the environment or another source, not a file it can edit";
+        return auth::error(StatusCode::CONFLICT, "config_unwritable", message);
+    };
+    let _guard = admin.edit_lock.lock();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            let message = format!("{}: {e}", path.display());
+            return auth::error(StatusCode::CONFLICT, "config_unwritable", &message);
+        }
+    };
+    let edited = config_edit::models(&text, &name, &body.include, &body.exclude);
+    let edited = match edited {
+        Ok(text) => text,
+        Err(e) => return auth::error(StatusCode::NOT_FOUND, "not_found_error", &e),
+    };
+    let temp = path.with_extension("toml.tmp");
+    let wrote = std::fs::write(&temp, edited).and_then(|()| std::fs::rename(&temp, path));
+    if let Err(e) = wrote {
+        let _ = std::fs::remove_file(&temp);
+        let message = format!("{}: {e}", path.display());
+        return auth::error(StatusCode::CONFLICT, "config_unwritable", &message);
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// The body of a switch: `{ "enabled": false }`.
@@ -836,6 +974,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::App;
+    use mockllm::FakeAnthropic;
 
     const TOOLS: &str = "[tools]\na = { url = \"http://a.test/mcp\" }\n";
 
@@ -896,5 +1035,105 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, listed) = send(&app, Method::GET, "/ui/api/mcp", "").await;
         assert_eq!(enabled(&listed), json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_provider_s_models_are_listed_with_which_the_config_exposes_each() {
+        let anthropic = FakeAnthropic::start().await;
+        let config = format!(
+            "providers = {{ claude = {{ vendor = 'anthropic', base_url = '{}', key = 'sk-ant', models = {{ exclude = ['*-opus-*'] }} }}, plain = {{ vendor = 'anthropic', base_url = '{}', key = 'sk-ant' }} }}\n",
+            anthropic.base_url(),
+            anthropic.base_url(),
+        );
+        let app = App::new(Config::parse(&config).unwrap_or_else(|e| panic!("{e}")))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (status, listed) = send(&app, Method::GET, "/ui/api/providers/claude/models", "").await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let models = listed["models"].as_array().expect("models");
+        assert!(!models.is_empty());
+        assert!(
+            models
+                .iter()
+                .all(|m| m["id"].as_str().unwrap().contains("-opus-")
+                    == (m["included"] == json!(false))),
+            "every *-opus-* is excluded, the rest included"
+        );
+        assert!(
+            models.iter().any(|m| m["included"] == json!(true)),
+            "the rest are included"
+        );
+        assert!(listed["asked_at"].is_string());
+        assert_eq!(listed["provider"], json!("claude"));
+
+        // A provider without a filter exposes every model.
+        let (status, listed) = send(&app, Method::GET, "/ui/api/providers/plain/models", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            listed["models"]
+                .as_array()
+                .expect("models")
+                .iter()
+                .all(|m| m["included"] == json!(true)),
+        );
+
+        // An unknown provider is 404.
+        let (status, _) = send(&app, Method::GET, "/ui/api/providers/nope/models", "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_models_save_is_written_to_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("respan-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let path = dir.join("gateway.toml");
+        std::fs::write(
+            &path,
+            "[providers.claude]\nvendor = 'anthropic'\nkey = 'sk-ant'\n",
+        )
+        .expect("written");
+        let config = Config::load(&path).unwrap_or_else(|e| panic!("{e}"));
+        let app = App::new(config).unwrap_or_else(|e| panic!("{e}"));
+
+        let save = r#"{"include": ["claude-sonnet-*"], "exclude": ["*-dated"]}"#;
+        let (status, _) = send(&app, Method::PUT, "/ui/api/providers/claude/models", save).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let text = std::fs::read_to_string(&path).expect("read back");
+        assert!(text.contains("[providers.claude.models]"), "{text}");
+        assert!(
+            text.contains("'claude-sonnet-*'") || text.contains("\"claude-sonnet-*\""),
+            "{text}"
+        );
+        assert!(text.contains("vendor = 'anthropic'"), "{text}");
+        assert!(
+            text.contains("exclude = ['*-dated']") || text.contains("exclude = [\"*-dated\"]"),
+            "{text}"
+        );
+
+        // A config of no file is 409, and an unknown provider 404.
+        let inline = App::new(
+            Config::parse("[providers.claude]\nvendor = 'anthropic'\nkey = 'sk-ant'")
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let (status, _) = send(
+            &inline,
+            Method::PUT,
+            "/ui/api/providers/claude/models",
+            save,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = send(&inline, Method::PUT, "/ui/api/providers/nope/models", save).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(
+            &inline,
+            Method::PUT,
+            "/ui/api/providers/claude/models",
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "still not writable");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

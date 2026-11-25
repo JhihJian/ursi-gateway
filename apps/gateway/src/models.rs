@@ -22,10 +22,11 @@ use crate::compose::Upstream;
 use crate::formats::{first_of_each_kind, kind};
 use crate::requests::rfc3339;
 use respan_gateway_plugin_routing::Routes;
-use respan_gateway_vendors::{Model, VendorProvider};
+use respan_gateway_plugin_tool_loop::ToolFilter;
+use respan_gateway_vendors::{Model, Part, VendorProvider};
 
 /// How long a provider may take to list its models.
-const TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a merged list is reused.
 const FRESH: Duration = Duration::from_secs(60);
 
@@ -39,6 +40,9 @@ struct Listing {
     kinds: Vec<(&'static str, String)>,
     /// The models the config declares of it, laid over its list's.
     declared: Vec<Model>,
+    /// Which of its models the catalog exposes: its config's `models`
+    /// include/exclude globs.
+    filter: ToolFilter,
 }
 
 /// Why a provider gave no list, and the status it answered with, if any.
@@ -81,6 +85,7 @@ impl Models {
             source: u.provider.clone(),
             kinds: first_of_each_kind(u.entries.iter().map(|e| (e.kind, e.format.clone()))),
             declared: u.models.clone(),
+            filter: u.filter.clone(),
         });
         Self {
             listings: listings.collect(),
@@ -218,6 +223,35 @@ impl Models {
 
     /// One provider's models, or why it did not say.
     async fn fetch(&self, listing: &Listing) -> Result<Vec<Value>, String> {
+        let mut cards = self.merged(listing).await?;
+        // The config's `models.include`/`exclude` globs decide what
+        // `/v1/models` and the catalog expose, for listed and declared
+        // alike. Filtering is of the catalog, not of access: a call
+        // naming `provider/model` outright still reaches the provider.
+        cards.retain(|c| listing.filter.offers(&c.id));
+        self.routes
+            .catalog()
+            .set(&listing.provider, cards.iter().cloned());
+        let models = cards
+            .iter()
+            .filter_map(|card| {
+                let kind = card.kind.as_deref().unwrap_or_else(|| kind_of(&card.id));
+                let (kind, format) = listing.kinds.iter().find(|(k, _)| *k == kind)?;
+                let mut model = serde_json::to_value(card).ok()?;
+                model["id"] = self.public_id(listing, kind, format, &card.id).into();
+                model["object"] = "model".into();
+                Some(model)
+            })
+            .collect();
+        Ok(models)
+    }
+
+    /// One provider's models as cards: its list's, each of the kind the
+    /// list says, else its name, with the config's declaration laid over
+    /// it; then the models it declares that the list does not name. Not
+    /// filtered: [`Self::fetch`] keeps what the config's `models`
+    /// globs name.
+    async fn merged(&self, listing: &Listing) -> Result<Vec<Model>, String> {
         let Some(listed) = self.get(listing).await else {
             return Ok(Vec::new());
         };
@@ -236,21 +270,40 @@ impl Models {
         }
         let unlisted = (listing.declared.iter()).filter(|d| !cards.iter().any(|c| c.id == d.id));
         cards.extend(unlisted.cloned().collect::<Vec<_>>());
+        Ok(cards)
+    }
+
+    /// One provider's models now, each as a card with whether the config
+    /// exposes it, the same call [`Self::fetch`] makes; the catalog is
+    /// written as it writes it, so pricing and `By::Listed` routing see
+    /// the same. `Err` says which: an unknown provider, one whose vendor
+    /// cannot list, or one that gave no list.
+    pub async fn collect_one(&self, provider: &str) -> Result<Vec<(Model, bool)>, ListOneError> {
+        let listing = self
+            .listings
+            .iter()
+            .find(|l| l.provider == provider)
+            .ok_or(ListOneError::Unknown)?;
+        // A provider of no format of an API over HTTP, such as only
+        // passthrough or sessions, has no list to ask for.
+        let listable = listing
+            .source
+            .parts()
+            .ok()
+            .is_some_and(|parts| parts.iter().any(api_format));
+        if !listable {
+            return Err(ListOneError::NotListable);
+        }
+        let mut cards = self.merged(listing).await.map_err(ListOneError::Failed)?;
+        let pairs = cards
+            .iter()
+            .map(|c| (c.clone(), listing.filter.offers(&c.id)))
+            .collect::<Vec<_>>();
+        cards.retain(|c| listing.filter.offers(&c.id));
         self.routes
             .catalog()
             .set(&listing.provider, cards.iter().cloned());
-        let models = cards
-            .iter()
-            .filter_map(|card| {
-                let kind = card.kind.as_deref().unwrap_or_else(|| kind_of(&card.id));
-                let (kind, format) = listing.kinds.iter().find(|(k, _)| *k == kind)?;
-                let mut model = serde_json::to_value(card).ok()?;
-                model["id"] = self.public_id(listing, kind, format, &card.id).into();
-                model["object"] = "model".into();
-                Some(model)
-            })
-            .collect();
-        Ok(models)
+        Ok(pairs)
     }
 
     fn public_id(&self, listing: &Listing, kind: &'static str, format: &str, id: &str) -> String {
@@ -264,6 +317,27 @@ impl Models {
             _ => format!("{}/{id}", listing.provider),
         }
     }
+}
+
+/// Why a provider's models could not be collected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListOneError {
+    /// No provider of the name is configured.
+    Unknown,
+    /// Its vendor speaks no API over HTTP to list at, such as only
+    /// passthrough or sessions.
+    NotListable,
+    /// It gave no list; why.
+    Failed(String),
+}
+
+/// Whether `part`'s format is of an API over HTTP, as [`Listing`]s are
+/// only made of such.
+fn api_format(part: &Part) -> bool {
+    !matches!(
+        part.format.reach(),
+        respan_gateway_vendors::Reach::Session { .. }
+    ) && !part.format.at_origin()
 }
 
 /// What a model does, by its name as vendors spell them; chat unless the

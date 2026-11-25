@@ -72,6 +72,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 terminal_size = "0.4"
 toml.workspace = true
+toml_edit = "0.22"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "process", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
 webbrowser = "1"

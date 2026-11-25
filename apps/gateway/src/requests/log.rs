@@ -80,8 +80,7 @@ impl ProviderStats {
     /// reads as a zero here; its calls belong on a provider that does, not
     /// in a cross-provider comparison.
     pub fn cache_hit_rate(&self) -> Option<f64> {
-        (self.input_tokens > 0)
-            .then(|| self.cached_input_tokens as f64 / self.input_tokens as f64)
+        (self.input_tokens > 0).then(|| self.cached_input_tokens as f64 / self.input_tokens as f64)
     }
 
     fn rate(&self, tokens: u64, ms: u64) -> Option<f64> {
@@ -120,9 +119,7 @@ impl ProviderStats {
             self.input_timed_calls += 1;
         }
         if usage.output_tokens > 0 {
-            self.output_timed_tokens = self
-                .output_timed_tokens
-                .saturating_add(usage.output_tokens);
+            self.output_timed_tokens = self.output_timed_tokens.saturating_add(usage.output_tokens);
             self.output_timed_ms += duration_ms - ttfb_ms;
             self.output_timed_calls += 1;
         }

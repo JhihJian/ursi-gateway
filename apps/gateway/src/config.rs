@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use indexmap::IndexMap;
 pub use respan_gateway_plugin_routing::Pick;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Error;
 use crate::logging::LogFormat;
@@ -329,6 +329,26 @@ pub struct ProviderConfig {
     /// Its proxy, in place of `network`'s: a URL, literal or `env:NAME`, or
     /// `false` for none.
     pub proxy: Option<Proxy>,
+    /// Which of its vendor's models the gateway exposes, as `include` and
+    /// `exclude` globs; all, unless `include` names some, and `exclude`
+    /// wins over `include`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ModelFilterConfig>,
+}
+
+/// Which of a provider's models are exposed: those `include` globs (all, if
+/// it names none) but not those `exclude` globs. Filtering is of the
+/// catalog, not of access: a call naming `provider/model` outright still
+/// reaches its provider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelFilterConfig {
+    /// The models to expose, each a glob with `*`; all, if empty or absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    /// The models to hide, each a glob with `*`; none, if empty or absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -634,6 +654,16 @@ impl std::fmt::Display for Source {
             Source::Environment => f.write_str("environment"),
             Source::Proxy => f.write_str("proxy"),
             Source::Inline => f.write_str("inline"),
+        }
+    }
+}
+
+impl Source {
+    /// The file it came from, if it came from one.
+    pub fn file_path(&self) -> Option<&Path> {
+        match self {
+            Source::File(path) => Some(path),
+            _ => None,
         }
     }
 }
@@ -988,6 +1018,45 @@ vendor = "anthropic"
         assert_eq!(config.body_limit, Some(2 << 20));
         assert_eq!(config.shutdown_grace, Some(Duration::from_millis(500)));
         assert_eq!(config.client_keys[0].name(), Some("ops"));
+    }
+
+    #[test]
+    fn a_provider_s_models_filter_reads_globs_and_stays_absent_without_one() {
+        let config = Config::parse(
+            r#"
+[providers.openai]
+vendor = "openai"
+[providers.openai.models]
+include = ["gpt-*", "o3"]
+exclude = ["*-realtime*", "*-preview"]
+[providers.plain]
+vendor = "groq"
+"#,
+        )
+        .expect("TOML config");
+        let models = config.providers["openai"]
+            .models
+            .as_ref()
+            .expect("models table");
+        assert_eq!(models.include, ["gpt-*", "o3"]);
+        assert_eq!(models.exclude, ["*-realtime*", "*-preview"]);
+        assert_eq!(config.providers["plain"].models, None);
+        assert_eq!(
+            Config::parse("[providers.m]\nvendor = 'openai'")
+                .expect("TOML config")
+                .providers["m"]
+                .models,
+            None,
+            "no models table: none"
+        );
+    }
+
+    #[test]
+    fn a_models_filter_rejects_unknown_keys() {
+        assert!(
+            Config::parse("[providers.p]\nvendor = 'openai'\n[providers.p.models]\nbogus = true")
+                .is_err()
+        );
     }
 
     #[test]
