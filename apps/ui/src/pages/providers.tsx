@@ -39,10 +39,14 @@ function Chips({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** How far back the recent numbers reach: "last 5 min", "last 42 s". */
+/** How far back the recent numbers reach: "Last 5 minutes", "Last 42 seconds". */
 function windowLabel(w: MetricsWindow): string {
   const seconds = Math.max(1, Math.round(w.seconds));
-  return `last ${seconds >= 60 ? `${Math.round(seconds / 60)} min` : `${seconds} s`}`;
+  if (seconds >= 60) {
+    const minutes = Math.round(seconds / 60);
+    return `Last ${minutes} minute${minutes === 1 ? "" : "s"}`;
+  }
+  return `Last ${seconds} second${seconds === 1 ? "" : "s"}`;
 }
 
 function formatConcurrency(n: number | null): string {
@@ -120,29 +124,37 @@ function ProviderCard({ provider: p, window: w }: { provider: Provider; window: 
             </Badge>
           ))}
         </Chips>
-        <div className="mt-auto grid grid-cols-3 gap-3 border-t pt-4">
-          <Metric label="Requests" value={formatCount(p.requests)} title="Since the gateway started." />
-          <Metric
-            label="Errors"
-            value={p.requests ? formatPercent(p.errors / p.requests) : "—"}
-            title="Since the gateway started."
-          />
-          <Metric label="Avg latency" value={formatMs(p.avg_latency_ms)} title="Since the gateway started." />
+        <div className="mt-auto grid gap-3">
+          <h3 className="text-xs font-medium" title="Every request since the gateway started.">
+            All time
+          </h3>
+          <div className="grid grid-cols-3 gap-3">
+            <Metric label="Requests" value={formatCount(p.requests)} title="Since the gateway started." />
+            <Metric
+              label="Errors"
+              value={p.requests ? formatPercent(p.errors / p.requests) : "—"}
+              title="Since the gateway started."
+            />
+            <Metric label="Avg latency" value={formatMs(p.avg_latency_ms)} title="Since the gateway started." />
+          </div>
         </div>
-        <div className="grid gap-2">
-          <div className="flex items-baseline justify-between">
-            <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-              Recent
-            </span>
-            <span
-              className="text-[11px] text-muted-foreground"
+        <div className="grid gap-3 border-t pt-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3
+              className="text-xs font-medium"
               title={
                 w.capped
-                  ? "The gateway keeps request_log.history requests in memory, and this window is as far back as they reach."
-                  : "The metrics window is five minutes, or the gateway's age when it is younger."
+                  ? "The gateway keeps request_log.history requests in memory, and this is as far back as they reach."
+                  : "The gateway measures the last five minutes, or its own age when it is younger."
               }
             >
               {windowLabel(w)}
+            </h3>
+            <span
+              className="text-[11px] text-muted-foreground tabular"
+              title={`${formatCount(seen.ttft_samples)} timed first tokens, ${formatCount(seen.tpot_samples)} timed token streams, ${formatCount(seen.unattributed)} left out for calling more than one provider.`}
+            >
+              {formatCount(seen.requests)} request{seen.requests === 1 ? "" : "s"}
             </span>
           </div>
           <div className="grid grid-cols-3 gap-3">

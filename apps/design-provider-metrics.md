@@ -68,7 +68,7 @@ TTFT 与 TPOT 用同一批样本：一个请求一次 provider 调用，才能�
 3. `apps/gateway/src/requests/recorder.rs`：`on_provider` 在写 `record.provider` 处调用 `entry.count_call()`（ToolHop 早退之后）。
 4. `apps/gateway/src/admin.rs`：`GET /ui/api/providers` 增加顶层 `window` 与每个 provider 的 `window` 对象，删掉 `input_tps`/`output_tps`/`cache_hit_rate` 三个生命周期字段，补齐该端点的 doc comment 与 JSON 示例。`GET /ui/api/mcp` 不变。
 5. `apps/ui/src/lib/api.ts`：`Provider.window`、`Providers { window, providers }`。
-6. `apps/ui/src/pages/providers.tsx`：卡片顶部一行生命周期计数，下面 `Recent` 区块两行：TTFT / TPOT / Tokens per second，Concurrency / Cache hit / Context，标注真实窗口长度与 `capped`；有被剔除的多调用请求时给出一行说明。
+6. `apps/ui/src/pages/providers.tsx`：卡片分两个带标题的区块。「All time」一行生命周期计数；分隔线下面是「Last 5 minutes」区块（窗口不足 5 分钟时标题随真实覆盖写成 `Last 42 seconds`，被 `request_log.history` 截断时 tooltip 说明原因），标题右侧是窗口内请求数，下面两行：TTFT / TPOT / Tokens per second，Concurrency / Cache hit / Context；有被剔除的多调用请求时给出一行说明。
 7. `apps/ui/src/pages/overview.tsx`：概览的 provider 摘要改读 `data.providers`。
 8. 测试：`metrics.rs` 覆盖正常流、非流式、tool loop、失败、101、fallback、窗口外、空日志、窗口被条数截断；UI 夹具补 `window` 并断言新数值与 `null` 显示为横线。
 

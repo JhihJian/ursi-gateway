@@ -115,7 +115,10 @@ describe("ProvidersPage", () => {
     expect(screen.getByText("0.63×")).toBeInTheDocument();
     expect(screen.getByText("65%")).toBeInTheDocument();
     expect(screen.getByText("3,200")).toBeInTheDocument();
-    expect(screen.getAllByText("last 5 min")).toHaveLength(2);
+    expect(screen.getAllByText("Last 5 minutes")).toHaveLength(2);
+    // What the window covers: its requests, and how the rates were sampled.
+    expect(screen.getByText("40 requests")).toBeInTheDocument();
+    expect(screen.getByText("0 requests")).toBeInTheDocument();
     // A request that called more than one provider is left out, and said so.
     expect(screen.getByText(/2 requests called more than one provider/)).toBeInTheDocument();
     // A provider without samples shows a dash, not a zero.
