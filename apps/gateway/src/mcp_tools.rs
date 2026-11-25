@@ -38,7 +38,7 @@ pub async fn list(gateway: &Gateway, server: &str) -> Result<Vec<Value>, String>
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": { "name": "respan-gateway-ui", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "respan-gateway-ui", "version": crate::VERSION }
         }
     });
     let (session, _) = rpc(gateway, server, None, Method::POST, Some(hello)).await?;

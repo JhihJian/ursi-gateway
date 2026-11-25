@@ -334,7 +334,7 @@ impl Endpoints<'_> {
     async fn resource_metadata(&self, url: &str) -> Result<Value, String> {
         let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": { "name": "respan-gateway", "version": env!("CARGO_PKG_VERSION") } } });
+            "clientInfo": { "name": "respan-gateway", "version": crate::VERSION } } });
         let resp = self
             .http
             .post(url)

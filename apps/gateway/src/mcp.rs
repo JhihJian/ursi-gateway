@@ -656,7 +656,7 @@ fn hello() -> String {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "respan-gateway-check", "version": env!("CARGO_PKG_VERSION")}
+            "clientInfo": {"name": "respan-gateway-check", "version": crate::VERSION}
         }
     })
     .to_string()

@@ -541,7 +541,7 @@ impl Servers {
             "jsonrpc": "2.0", "id": id, "method": "initialize",
             "params": {
                 "protocolVersion": PROTOCOL, "capabilities": {},
-                "clientInfo": { "name": "respan-gateway", "version": env!("CARGO_PKG_VERSION") }
+                "clientInfo": { "name": "respan-gateway", "version": crate::VERSION }
             }
         }))?;
         let (messages, session) = self.send(server, None, hello).await?;
