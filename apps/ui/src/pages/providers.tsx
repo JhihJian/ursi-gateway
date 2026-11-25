@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useConfig, useProviders } from "@/hooks/queries";
-import type { MetricsWindow, Provider } from "@/lib/api";
+import type { MetricsWindow, Provider, ProviderWindowStats } from "@/lib/api";
 import { formatCount, formatMs, formatPercent, formatTps } from "@/lib/format";
 import { describeError } from "@/lib/query-client";
 import { ProviderModelsSheet } from "./provider-models-sheet";
@@ -37,6 +37,17 @@ function Chips({ label, children }: { label: string; children: ReactNode }) {
       <div className="flex flex-wrap gap-1.5">{children}</div>
     </div>
   );
+}
+
+/** What the window's footnote explains: what it covers, and how it sampled. */
+function footnoteTitle(w: MetricsWindow, seen: ProviderWindowStats): string {
+  const samples =
+    `${formatCount(seen.ttft_samples)} timed first tokens, ` +
+    `${formatCount(seen.tpot_samples)} timed token streams`;
+  const window = w.capped
+    ? "The gateway keeps request_log.history requests in memory, and this window is as far back as they reach."
+    : "The gateway measures the last five minutes, or its own age when it is younger.";
+  return `${window} ${samples}.`;
 }
 
 /** How far back the recent numbers reach: "Last 5 minutes", "Last 42 seconds". */
@@ -139,24 +150,6 @@ function ProviderCard({ provider: p, window: w }: { provider: Provider; window: 
           </div>
         </div>
         <div className="grid gap-3 border-t pt-3">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3
-              className="text-xs font-medium"
-              title={
-                w.capped
-                  ? "The gateway keeps request_log.history requests in memory, and this is as far back as they reach."
-                  : "The gateway measures the last five minutes, or its own age when it is younger."
-              }
-            >
-              {windowLabel(w)}
-            </h3>
-            <span
-              className="text-[11px] text-muted-foreground tabular"
-              title={`${formatCount(seen.ttft_samples)} timed first tokens, ${formatCount(seen.tpot_samples)} timed token streams, ${formatCount(seen.unattributed)} left out for calling more than one provider.`}
-            >
-              {formatCount(seen.requests)} request{seen.requests === 1 ? "" : "s"}
-            </span>
-          </div>
           <div className="grid grid-cols-3 gap-3">
             <Metric
               label="TTFT"
@@ -191,13 +184,11 @@ function ProviderCard({ provider: p, window: w }: { provider: Provider; window: 
               title="Mean input tokens per model call, tool loop steps counted as calls."
             />
           </div>
-          {seen.unattributed > 0 && (
-            <p className="text-[11px] text-muted-foreground">
-              {formatCount(seen.unattributed)} request{seen.unattributed === 1 ? "" : "s"} called more
-              than one provider (a fallback or a hedge), so {seen.unattributed === 1 ? "it is" : "they are"} left
-              out of the latency and rates.
-            </p>
-          )}
+          <p className="text-[11px] text-muted-foreground" title={footnoteTitle(w, seen)}>
+            {windowLabel(w)} · {formatCount(seen.requests)} request{seen.requests === 1 ? "" : "s"}
+            {seen.unattributed > 0 &&
+              `, ${formatCount(seen.unattributed)} of them calling more than one provider and left out`}
+          </p>
         </div>
       </CardContent>
     </Card>
