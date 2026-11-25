@@ -1067,7 +1067,7 @@ mod tests {
         assert!(
             models
                 .iter()
-                .all(|m| m["id"].as_str().unwrap().contains("-opus-")
+                .all(|m| m["id"].as_str().expect("model id").contains("-opus-")
                     == (m["included"] == json!(false))),
             "every *-opus-* is excluded, the rest included"
         );
