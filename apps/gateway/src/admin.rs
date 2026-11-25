@@ -1,5 +1,6 @@
 //! The web UI under `/ui/`, and the admin API it reads under `/ui/api/`.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::app::{Process, ReloadError};
 use crate::auth::{self, ClientKeys};
 use crate::compose::Plan;
-use crate::config::{Config, Source};
+use crate::config::{Config, ModelFilterConfig, Source};
 use crate::formats::{KnownFormat, first_of_each_kind};
 use crate::history::{CSV_HEADER, Filter, csv_row};
 use crate::mcp::Transport;
@@ -68,6 +69,9 @@ pub struct Admin {
     /// Each provider's models, asked now when the UI lists one; shares the
     /// serving gateway's catalog, so what the UI shows is what it exposes.
     models: Arc<crate::models::Models>,
+    /// Each provider's `models.include`/`exclude` globs, for the UI to show
+    /// and pass through what it does not edit.
+    model_filters: HashMap<String, ModelFilterConfig>,
     /// The configuration file's edits, one at a time.
     edit_lock: parking_lot::Mutex<()>,
     /// Each server's tools as last asked, for a minute.
@@ -163,6 +167,11 @@ impl Admin {
                 &plan.upstreams,
                 plan.routes.clone(),
             )),
+            model_filters: config
+                .providers
+                .iter()
+                .filter_map(|(name, p)| Some((name.to_owned(), p.models.clone()?)))
+                .collect(),
             edit_lock: parking_lot::Mutex::new(()),
             tools: moka::sync::Cache::builder()
                 .time_to_live(Duration::from_secs(60))
@@ -476,6 +485,7 @@ fn switched(admin: &Admin, name: &str, mut listed: Value) -> Value {
 ///   "models": [{ "id": "gpt-5", "kind": "chat", "context_window": 400000,
 ///       "max_output_tokens": 128000, "pricing": { "input": 1.25, "output": 10 },
 ///       "capabilities": ["tools"], "included": true }],
+///   "include": ["gpt-*"], "exclude": ["*-realtime*"],
 ///   "took_ms": 812, "asked_at": "2026-10-13T09:30:00Z"
 /// }
 /// ```
@@ -519,9 +529,12 @@ async fn provider_models(State(admin): State<Arc<Admin>>, Path(name): Path<Strin
             Some(model)
         })
         .collect();
+    let filter = admin.model_filters.get(&name);
     Json(json!({
         "provider": name,
         "models": models,
+        "include": filter.map_or(Vec::<String>::new(), |f| f.include.clone()),
+        "exclude": filter.map_or(Vec::<String>::new(), |f| f.exclude.clone()),
         "took_ms": started.elapsed().as_millis() as u64,
         "asked_at": rfc3339(std::time::SystemTime::now()),
     }))

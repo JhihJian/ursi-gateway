@@ -1,4 +1,5 @@
-import { KeyRound, Server } from "lucide-react";
+import { KeyRound, List, Server } from "lucide-react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { CodeBlock } from "@/components/code-block";
@@ -7,12 +8,14 @@ import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useProviders } from "@/hooks/queries";
+import { useConfig, useProviders } from "@/hooks/queries";
 import type { Provider } from "@/lib/api";
 import { formatCount, formatMs, formatPercent, formatTps } from "@/lib/format";
 import { describeError } from "@/lib/query-client";
+import { ProviderModelsSheet } from "./provider-models-sheet";
 
 const exampleConfig = `[providers.openai]
 vendor = "openai"
@@ -38,6 +41,9 @@ function Chips({ label, children }: { label: string; children: ReactNode }) {
 
 function ProviderCard({ provider: p }: { provider: Provider }) {
   const gatewayKey = p.credentials === "gateway";
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const { data: config } = useConfig();
+  const writable = config?.source === "file";
   return (
     <Card className="min-w-0 gap-5">
       <CardHeader className="gap-1">
@@ -71,13 +77,31 @@ function ProviderCard({ provider: p }: { provider: Provider }) {
         </div>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col gap-4">
-        <Chips label="Serves">
-          {p.kinds.map((k) => (
-            <Badge key={k} className="bg-brand-soft font-normal text-brand">
-              {k}
-            </Badge>
-          ))}
-        </Chips>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <Chips label="Serves">
+            {p.kinds.map((k) => (
+              <Badge key={k} className="bg-brand-soft font-normal text-brand">
+                {k}
+              </Badge>
+            ))}
+          </Chips>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0"
+            onClick={() => setModelsOpen(true)}
+          >
+            <List />
+            Models
+          </Button>
+        </div>
+        {modelsOpen && (
+          <ProviderModelsSheet
+            name={p.name}
+            configWritable={writable}
+            onClose={() => setModelsOpen(false)}
+          />
+        )}
         <Chips label="Formats">
           {p.formats.map((f) => (
             <Badge key={f} variant="secondary" className="font-mono text-[11px] font-normal">

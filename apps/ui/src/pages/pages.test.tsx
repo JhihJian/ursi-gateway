@@ -3,22 +3,26 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
+import { json, serve as serveApi } from "@/test/render";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { Provider, RequestRecord } from "@/lib/api";
+import type { Provider, ProviderModels, RequestRecord } from "@/lib/api";
 import { ProvidersPage } from "./providers";
 import { RequestsPage } from "./requests";
 import { RoutesPage } from "./routes";
 
 function serve(routes: Record<string, unknown>) {
+  const calls: { key: string; init: RequestInit }[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const path = String(input).split("?")[0];
+      calls.push({ key: `${init.method ?? "GET"} ${path}`, init });
       return path in routes
         ? new Response(JSON.stringify(routes[path]), { status: 200 })
         : new Response("{}", { status: 404 });
     }),
   );
+  return calls;
 }
 
 function renderPage(page: React.ReactNode) {
@@ -95,6 +99,105 @@ describe("ProvidersPage", () => {
     expect(await screen.findByText("Couldn't load providers")).toBeInTheDocument();
     expect(screen.queryByText("No providers configured")).not.toBeInTheDocument();
   });
+
+  it("lists a provider's models in a drawer and saves the checked ones as include", async () => {
+    const listing: ProviderModels = {
+      provider: "anthropic",
+      models: [
+        { id: "claude-sonnet-4-5", object: "model", owned_by: "anthropic", kind: "chat", context_window: 200_000, max_output_tokens: 64_000, pricing: { input: 3, output: 15 }, capabilities: ["tools"], included: true },
+        { id: "claude-opus-4-8", object: "model", owned_by: "anthropic", kind: "chat", context_window: 200_000, included: false },
+        { id: "claude-haiku-4-5", object: "model", owned_by: "anthropic", kind: "chat", included: true },
+      ],
+      include: [],
+      exclude: ["*-dated"],
+      took_ms: 812,
+      asked_at: "2026-10-13T09:30:00Z",
+    };
+    const calls = serveApi({
+      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
+      "GET /ui/api/providers/anthropic/models": () => json(listing),
+      "PUT /ui/api/providers/anthropic/models": () => new Response(null, { status: 204 }),
+      "POST /ui/api/reload": () => json({ reloaded_at: "2026-10-13T09:31:00Z", restart_required: [] }),
+    });
+    renderPage(<ProvidersPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Models" }));
+    expect(await screen.findByText(/3 models/)).toBeInTheDocument();
+    expect(screen.getByText("claude-sonnet-4-5")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Expose claude-sonnet-4-5" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Expose claude-opus-4-8" })).not.toBeChecked();
+    expect(screen.getByText("2 of 3 exposed")).toBeInTheDocument();
+
+    // Expose the excluded one, hide an included one, save.
+    await userEvent.click(screen.getByRole("switch", { name: "Expose claude-opus-4-8" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Expose claude-haiku-4-5" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save 2 of 3" }));
+    await vi.waitFor(() => expect(screen.queryByText("Save 2 of 3")).not.toBeInTheDocument());
+    const put = calls.find((c) => c.key === "PUT /ui/api/providers/anthropic/models");
+    expect(put).toBeTruthy();
+    expect(JSON.parse(String(put!.init.body))).toEqual({
+      include: ["claude-sonnet-4-5", "claude-opus-4-8"],
+      exclude: ["*-dated"],
+    });
+    expect(calls.some((c) => c.key === "POST /ui/api/reload")).toBe(true);
+  });
+
+  it("searches the model list client-side", async () => {
+    const many: ProviderModels["models"] = Array.from({ length: 12 }, (_, i) => ({
+      id: `model-${i}`,
+      object: "model" as const,
+      owned_by: "anthropic",
+      included: true,
+    }));
+    serveApi({
+      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
+      "GET /ui/api/providers/anthropic/models": () =>
+        json({ provider: "anthropic", models: many, include: [], exclude: [], took_ms: 5, asked_at: "2026-10-13T09:30:00Z" } satisfies ProviderModels),
+    });
+    renderPage(<ProvidersPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Models" }));
+    expect(await screen.findByText(/12 models/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Search models"), "model-1");
+    expect(screen.getByText("model-1")).toBeInTheDocument();
+    expect(screen.queryByText("model-2")).not.toBeInTheDocument();
+  });
+
+  it("says why a provider's models could not be asked", async () => {
+    serveApi({
+      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
+      "GET /ui/api/providers/anthropic/models": () =>
+        json({ error: { message: "the provider answered 401", type: "upstream_error" } }, 502),
+    });
+    renderPage(<ProvidersPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Models" }));
+    expect(await screen.findByText("the provider answered 401")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("offers a TOML snippet to copy when the config is not a file", async () => {
+    serveApi({
+      "GET /ui/api/providers": () => json({ providers: [provider] }),
+      "GET /ui/api/config": () => json({ source: "environment", path: null, placeholder: "…", text: "", format: "toml" }),
+      "GET /ui/api/providers/anthropic/models": () =>
+        json({
+          provider: "anthropic",
+          models: [{ id: "claude-sonnet-4-5", object: "model", owned_by: "anthropic", included: true }],
+          include: [],
+          exclude: ["*-dated"],
+          took_ms: 5,
+          asked_at: "2026-10-13T09:30:00Z",
+        } satisfies ProviderModels),
+    });
+    renderPage(<ProvidersPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Models" }));
+    await screen.findByText("claude-sonnet-4-5");
+    expect(screen.queryByRole("button", { name: /Save/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy TOML snippet" })).toBeInTheDocument();
+    expect(screen.getByText(/The config doesn't come from a file/)).toBeInTheDocument();
+  });
+
 });
 
 describe("RequestsPage", () => {

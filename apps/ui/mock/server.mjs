@@ -97,6 +97,46 @@ const providers = [
 // What the web UI turned off: "server" or "server/tool". In memory, as the gateway keeps it.
 const switchedOff = new Set();
 
+// What `[providers.NAME.models]` holds, as the UI saves it: `include` (exact
+// ids) and `exclude` (its own globs, passed through). In memory, per provider.
+const providerModels = new Map();
+
+const globRe = (name) =>
+  new RegExp(`^${name.split("*").map((p) => p.replace(/[.+?^${}()|[]\\]/g, "\\$&")).join(".*")}$`);
+
+/** GET/PUT `/ui/api/providers/{name}/models`: ask (or save) what it exposes. */
+const providerModelsHandler = (name) => async (req, res) => {
+  // The GPU box is down: asking it fails, though saving still works.
+  if (name === "vllm" && req.method === "GET") {
+    return setTimeout(
+      () => json(res, 502, { error: { message: "the provider answered 401: invalid api key", type: "upstream_error" } }),
+      300,
+    );
+  }
+  if (req.method === "PUT") {
+    const { include = [], exclude = [] } = JSON.parse((await readBody(req)).toString() || "{}");
+    providerModels.set(name, { include, exclude });
+    return res.writeHead(204).end();
+  }
+  const { include = [], exclude = [] } = providerModels.get(name) ?? { include: [], exclude: [] };
+  const exposes = (id) =>
+    (!include.length || include.some((g) => globRe(g).test(id))) && !exclude.some((g) => globRe(g).test(id));
+  setTimeout(
+    () =>
+      json(res, 200, {
+        provider: name,
+        models: models
+          .filter((m) => m.owned_by === name)
+          .map((m) => ({ ...m, included: exposes(m.id) })),
+        include,
+        exclude,
+        took_ms: between(150, 700),
+        asked_at: new Date().toISOString(),
+      }),
+    300,
+  );
+};
+
 /** PUT `{ enabled }`: turns `id` on or off. */
 const toggle = (id) => async (req, res) => {
   const { enabled } = JSON.parse((await readBody(req)).toString() || "{}");
@@ -1110,6 +1150,10 @@ const routesTable = {
     }),
   "GET /ui/api/providers": (_req, res) =>
     json(res, 200, { providers: providers.map((p) => ({ ...p, ...providerStats(p.name) })) }),
+  ...Object.fromEntries(providers.flatMap((p) => [
+    [`GET /ui/api/providers/${p.name}/models`, providerModelsHandler(p.name)],
+    [`PUT /ui/api/providers/${p.name}/models`, providerModelsHandler(p.name)],
+  ])),
   "GET /ui/api/mcp": (_req, res) =>
     json(res, 200, {
       servers: mcpServers.map((server) => {

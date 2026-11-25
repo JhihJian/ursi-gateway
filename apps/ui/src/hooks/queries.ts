@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { api, getGatewayKey, subscribeGatewayKey, type Kind } from "@/lib/api";
+import { api, getGatewayKey, subscribeGatewayKey, type Kind, type ProviderModelsSave } from "@/lib/api";
 
 export const queryKeys = {
   overview: ["overview"] as const,
@@ -55,6 +55,33 @@ export function useMcpTools(name: string, enabled: boolean) {
     enabled,
     staleTime: 60_000,
     retry: false,
+  });
+}
+
+/** The provider's models as its vendor lists them just now, each with whether the gateway exposes it. */
+export function useProviderModels(name: string, open: boolean) {
+  return useQuery({
+    queryKey: ["provider-models", name] as const,
+    queryFn: ({ signal }) => api.providerModels(name, signal),
+    enabled: open && name.length > 0,
+    staleTime: 0,
+    retry: false,
+  });
+}
+
+/** Writes the provider's model filter into the config file, then reloads to apply it. */
+export function useSaveProviderModels(name: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (save: ProviderModelsSave) => {
+      await api.saveProviderModels(name, save);
+      return api.reload();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["provider-models", name] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.models });
+      queryClient.invalidateQueries({ queryKey: queryKeys.config });
+    },
   });
 }
 

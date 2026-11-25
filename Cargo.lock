@@ -1619,6 +1619,7 @@ dependencies = [
  "terminal_size",
  "tokio",
  "toml",
+ "toml_edit",
  "tower",
  "uuid",
  "webbrowser",

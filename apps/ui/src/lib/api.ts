@@ -300,6 +300,30 @@ export interface Model {
 
 export const KEY_STORAGE = "respan.gatewayKey";
 
+/** One card of `GET /ui/api/providers/{name}/models`: a model the vendor lists, with whether the gateway exposes it. */
+export interface ProviderModelCard extends Model {
+  /** Whether the provider's `models.include`/`exclude` lets it through. */
+  included: boolean;
+}
+
+/** What `GET /ui/api/providers/{name}/models` answers, asked of the provider afresh. */
+export interface ProviderModels {
+  provider: string;
+  models: ProviderModelCard[];
+  /** The config's include globs, empty when it filters nothing in particular. */
+  include: string[];
+  /** The config's exclude globs, passed through untouched when saving. */
+  exclude: string[];
+  took_ms: number;
+  asked_at: string;
+}
+
+/** The body of `PUT /ui/api/providers/{name}/models`; the gateway writes it into the config file. */
+export interface ProviderModelsSave {
+  include: string[];
+  exclude: string[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly type: string | null;
@@ -470,6 +494,12 @@ export const api = {
   request: (id: string, signal?: AbortSignal) =>
     getJson<RequestRecord>(`/ui/api/requests/${encodeURIComponent(id)}`, signal),
   reload: (signal?: AbortSignal) => postJson<Reloaded>("/ui/api/reload", {}, signal),
+  /** The provider's models as its vendor lists them just now, each with whether the gateway exposes it. */
+  providerModels: (name: string, signal?: AbortSignal) =>
+    getJson<ProviderModels>(`/ui/api/providers/${encodeURIComponent(name)}/models`, signal),
+  /** Write the provider's model filter into the config file; a reload applies it. */
+  saveProviderModels: (name: string, save: ProviderModelsSave) =>
+    putJson(`/ui/api/providers/${encodeURIComponent(name)}/models`, save),
   models: (signal?: AbortSignal) =>
     getJson<{ object: "list"; data: Model[] }>("/v1/models", signal).then((r) => r.data),
 };
