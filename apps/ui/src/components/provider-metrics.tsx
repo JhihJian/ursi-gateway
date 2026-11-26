@@ -340,15 +340,9 @@ export function ProviderMetrics({ className }: { className?: string }) {
             No provider served anything yet, so there is nothing to plot.
           </p>
         )}
-        {!isPending && !isError && !empty && lines.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            No provider picked, so there is nothing to plot.
-          </p>
-        )}
         {!isPending &&
           !isError &&
           !empty &&
-          lines.length > 0 &&
           measures.map((measure) => {
             const values = lines.map((line) => ({
               ...line,
@@ -370,6 +364,7 @@ export function ProviderMetrics({ className }: { className?: string }) {
                 <div
                   className="relative h-20 touch-pan-y"
                   onPointerMove={(e) => {
+                    if (values.length === 0) return;
                     const box = e.currentTarget.getBoundingClientRect();
                     const ratio = (e.clientX - box.left) / box.width;
                     setActive(
@@ -378,7 +373,7 @@ export function ProviderMetrics({ className }: { className?: string }) {
                   }}
                   onPointerLeave={() => setActive(null)}
                 >
-                  {active !== null && points > 1 && (
+                  {values.length > 0 && active !== null && points > 1 && (
                     <span
                       className="pointer-events-none absolute inset-y-0 z-10 w-px bg-foreground/15"
                       style={{ left: `${(index / (points - 1)) * 100}%` }}

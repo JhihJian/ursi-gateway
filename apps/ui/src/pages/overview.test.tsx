@@ -151,17 +151,16 @@ describe("OverviewPage", () => {
     expect(opened).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("img", { name: /of openai/ })).toBeNull();
 
-    // The last one on can be turned off too: then nothing is drawn.
+    // The last one on can be turned off too: then the charts stay blank in place.
     await userEvent.click(pick);
     expect(pick).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("img", { name: /of anthropic/ })).toBeNull();
-    expect(screen.getByText(/No provider picked/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Time to first token" })).toBeInTheDocument();
 
     // Picking one again draws it alone.
     await userEvent.click(pick);
     expect(pick).toHaveAttribute("aria-pressed", "true");
     expect(screen.getAllByRole("img", { name: /^Time to first token of anthropic/ })).toHaveLength(1);
-    expect(screen.queryByText(/No provider picked/)).toBeNull();
   });
 
   it("teaches the first request and how to add a provider when there is nothing yet", async () => {
