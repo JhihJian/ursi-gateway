@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Overview, Provider, ProviderPoint, ProvidersSeries, RequestRecord } from "@/lib/api";
 import { json, renderApp, serve } from "@/test/render";
@@ -116,11 +117,10 @@ describe("OverviewPage", () => {
     expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
   });
 
-  it("draws a line per provider for each measure, minute by minute", async () => {
+  it("draws one line for the busiest provider, and more when picked", async () => {
     api();
     renderApp(<OverviewPage />);
     expect(await screen.findByText("Per minute, last 30 minutes")).toBeInTheDocument();
-
     for (const label of [
       "Time to first token",
       "Time per output token",
@@ -131,14 +131,27 @@ describe("OverviewPage", () => {
     ]) {
       expect(await screen.findByRole("heading", { name: label })).toBeInTheDocument();
     }
-    // The newest minute of both providers, as each measure reads it.
-    expect(screen.getAllByText("230 ms").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("610 ms").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("19 ms").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("31 ms").length).toBeGreaterThan(0);
-    // A line per provider: its own chart, named for what it shows.
-    expect(screen.getAllByRole("img", { name: /^Time to first token of anthropic/ })).toHaveLength(1);
+    // One line by default: openai served more of the window than anthropic.
     expect(screen.getAllByRole("img", { name: /^Time to first token of openai/ })).toHaveLength(1);
+    expect(screen.queryByRole("img", { name: /^Time to first token of anthropic/ })).toBeNull();
+    expect(screen.getAllByText("610 ms").length).toBeGreaterThan(0);
+    expect(screen.queryByText("230 ms")).toBeNull();
+
+    // Picking anthropic draws it too, at its own newest minute.
+    const pick = screen.getByRole("button", { name: "anthropic" });
+    expect(pick).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(pick);
+    expect(pick).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("img", { name: /^Time to first token of anthropic/ })).toHaveLength(1);
+    expect(screen.getAllByText("230 ms").length).toBeGreaterThan(0);
+
+    // Turning openai off leaves anthropic, the one that is on.
+    const opened = screen.getByRole("button", { name: "openai" });
+    await userEvent.click(opened);
+    expect(opened).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("img", { name: /of openai/ })).toBeNull();
+    // The last one on stays on: it has nothing to fall back to.
+    expect(pick).toBeDisabled();
   });
 
   it("teaches the first request and how to add a provider when there is nothing yet", async () => {

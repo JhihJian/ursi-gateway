@@ -98,6 +98,37 @@ function lineOf(series: ProviderSeries, key: Field): (number | null)[] {
   return series.points.map((point) => valueAt(point, key));
 }
 
+/** A provider on a chart, with the color and line it is drawn in. */
+interface Line {
+  series: ProviderSeries;
+  color: string;
+  /** A provider past the palette's colors is drawn dashed, not recolored. */
+  dashed: boolean;
+}
+
+/** `series` in the palette's order, each with its own color. */
+function colored(series: ProviderSeries[]): Line[] {
+  return series.map((s, i) => ({
+    series: s,
+    color: palette[i % palette.length],
+    dashed: i >= palette.length,
+  }));
+}
+
+/**
+ * The providers a chart draws before anyone picks: the one the window's
+ * calls went to most, so one line is a line worth reading.
+ */
+function busiest(series: ProviderSeries[]): string[] {
+  const calls = (s: ProviderSeries) =>
+    s.points.reduce((n, point) => n + (point.seconds > 0 ? point.requests : 0), 0);
+  const first = series.reduce<ProviderSeries | null>(
+    (best, s) => (best === null || calls(s) > calls(best) ? s : best),
+    null,
+  );
+  return first ? [first.name] : [];
+}
+
 /** Where a value sits in the 100×40 plot every chart shares. */
 const plot = {
   x: (index: number, count: number) => (count > 1 ? (index * 100) / (count - 1) : 50),
@@ -189,45 +220,31 @@ function Chart({
   );
 }
 
-/** The value at `index`, per provider, as compact colored text. */
+/** The value at `index`, per drawn provider, as compact colored text. */
 function Readout({
-  series,
+  lines,
   of,
   show,
   index,
 }: {
-  series: ProviderSeries[];
+  lines: Line[];
   of: Field;
   show: (value: number) => string;
   index: number;
 }) {
-  const all = series
-    .map((s, i) => ({
-      name: s.name,
-      color: palette[i % palette.length],
-      value: valueAt(s.points[index], of),
-    }))
-    .filter((p): p is { name: string; color: string; value: number } => p.value !== null);
-  const shown = all.slice(0, 4);
-  const more = all.slice(4);
+  const shown = lines
+    .map((line) => ({ line, value: valueAt(line.series.points[index], of) }))
+    .filter((p): p is { line: Line; value: number } => p.value !== null);
   if (!shown.length) return <span className="text-muted-foreground">—</span>;
   return (
     <span className="flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-      {shown.map((p) => (
-        <span key={p.name} className="flex items-center gap-1">
-          <span aria-hidden className="size-1.5 rounded-full" style={{ background: p.color }} />
-          <span className="text-muted-foreground">{p.name}</span>
-          <span className="tabular">{show(p.value)}</span>
+      {shown.map(({ line, value }) => (
+        <span key={line.series.name} className="flex items-center gap-1">
+          <span aria-hidden className="size-1.5 rounded-full" style={{ background: line.color }} />
+          <span className="text-muted-foreground">{line.series.name}</span>
+          <span className="tabular">{show(value)}</span>
         </span>
       ))}
-      {more.length > 0 && (
-        <span
-          className="text-muted-foreground"
-          title={(more).map((p) => `${p.name} ${show(p.value)}`).join(", ")}
-        >
-          +{more.length}
-        </span>
-      )}
     </span>
   );
 }
@@ -238,8 +255,17 @@ function Readout({
  */
 export function ProviderMetrics({ className }: { className?: string }) {
   const [active, setActive] = useState<number | null>(null);
+  // Which providers to draw: none picked yet means the busiest alone.
+  const [picked, setPicked] = useState<string[] | null>(null);
   const { data, isPending, isError, error } = useProviderSeries(MINUTES);
   const series = data?.providers ?? [];
+  const all = colored(series);
+  // The default is the busiest provider at the first sight of data, pinned
+  // then: traffic moving elsewhere later does not swap the line underfoot.
+  if (picked === null && series.length > 0) setPicked(busiest(series));
+  const names = picked ?? busiest(series);
+  const drawn = all.filter((line) => names.includes(line.series.name));
+  const lines = drawn.length > 0 ? drawn : all.slice(0, 1);
   const minutes = data?.minutes ?? MINUTES;
   const bucketMs = (data?.bucket_seconds ?? 60) * 1000;
   // The oldest point's minute, so each point is labelled by its own.
@@ -268,17 +294,47 @@ export function ProviderMetrics({ className }: { className?: string }) {
             </span>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-          {series.map((s, i) => (
-            <span key={s.name} className="flex items-center gap-1.5">
-              <span
-                aria-hidden
-                className="size-2 rounded-full"
-                style={{ background: palette[i % palette.length] }}
-              />
-              {s.name}
-            </span>
-          ))}
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Providers shown">
+          {all.map((line) => {
+            const on = lines.some((l) => l.series.name === line.series.name);
+            return (
+              <button
+                key={line.series.name}
+                type="button"
+                aria-pressed={on}
+                // One line stays: the last one on cannot be turned off.
+                disabled={on && lines.length === 1}
+                title={
+                  on && lines.length === 1
+                    ? `${line.series.name} stays on: pick another before turning it off`
+                    : on
+                      ? `Stop drawing ${line.series.name}`
+                      : `Draw ${line.series.name} too`
+                }
+                onClick={() =>
+                  setPicked(
+                    on
+                      ? lines.map((l) => l.series.name).filter((n) => n !== line.series.name)
+                      : [...lines.map((l) => l.series.name), line.series.name],
+                  )
+                }
+                className={cn(
+                  "flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                  on
+                    ? "border-border bg-muted/60 text-foreground"
+                    : "border-transparent text-muted-foreground hover:bg-muted/40",
+                  on && lines.length === 1 && "cursor-default",
+                )}
+              >
+                <span
+                  aria-hidden
+                  className="size-2 rounded-full"
+                  style={{ background: on ? line.color : "currentColor" }}
+                />
+                {line.series.name}
+              </button>
+            );
+          })}
         </div>
       </CardHeader>
       <CardContent className="grid gap-x-6 gap-y-5 px-0 md:grid-cols-2 xl:grid-cols-3">
@@ -295,14 +351,16 @@ export function ProviderMetrics({ className }: { className?: string }) {
         )}
         {!isPending &&
           !isError &&
+          !empty &&
           measures.map((measure) => {
-            const lines = series.map((s, i) => ({
-              name: s.name,
-              color: palette[i % palette.length],
-              dashed: i >= palette.length,
-              values: lineOf(s, measure.key),
+            const values = lines.map((line) => ({
+              ...line,
+              values: lineOf(line.series, measure.key),
             }));
-            const peak = Math.max(0, ...lines.flatMap((l) => l.values.map((v) => v ?? 0)));
+            const peak = Math.max(
+              0,
+              ...values.flatMap((line) => line.values.map((v) => v ?? 0)),
+            );
             const max = measure.ceiling ?? Math.max(peak, 0.0001);
             return (
               <section key={measure.key} className="grid gap-1.5" title={measure.hint}>
@@ -329,20 +387,20 @@ export function ProviderMetrics({ className }: { className?: string }) {
                       style={{ left: `${(index / (points - 1)) * 100}%` }}
                     />
                   )}
-                  {lines.map((line) => (
+                  {values.map((line) => (
                     <Chart
-                      key={line.name}
+                      key={line.series.name}
                       values={line.values}
                       max={max}
                       color={line.color}
                       dashed={line.dashed}
                       active={active}
-                      label={`${measure.label} of ${line.name} per minute`}
+                      label={`${measure.label} of ${line.series.name} per minute`}
                     />
                   ))}
                 </div>
                 <div className="text-[11px] tabular">
-                  <Readout series={series} of={measure.key} show={measure.show} index={index} />
+                  <Readout lines={lines} of={measure.key} show={measure.show} index={index} />
                 </div>
               </section>
             );
