@@ -150,8 +150,18 @@ describe("OverviewPage", () => {
     await userEvent.click(opened);
     expect(opened).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("img", { name: /of openai/ })).toBeNull();
-    // The last one on stays on: it has nothing to fall back to.
-    expect(pick).toBeDisabled();
+
+    // The last one on can be turned off too: then nothing is drawn.
+    await userEvent.click(pick);
+    expect(pick).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("img", { name: /of anthropic/ })).toBeNull();
+    expect(screen.getByText(/No provider picked/)).toBeInTheDocument();
+
+    // Picking one again draws it alone.
+    await userEvent.click(pick);
+    expect(pick).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByRole("img", { name: /^Time to first token of anthropic/ })).toHaveLength(1);
+    expect(screen.queryByText(/No provider picked/)).toBeNull();
   });
 
   it("teaches the first request and how to add a provider when there is nothing yet", async () => {

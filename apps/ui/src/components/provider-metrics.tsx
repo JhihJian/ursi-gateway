@@ -264,8 +264,8 @@ export function ProviderMetrics({ className }: { className?: string }) {
   // then: traffic moving elsewhere later does not swap the line underfoot.
   if (picked === null && series.length > 0) setPicked(busiest(series));
   const names = picked ?? busiest(series);
-  const drawn = all.filter((line) => names.includes(line.series.name));
-  const lines = drawn.length > 0 ? drawn : all.slice(0, 1);
+  // Every provider can be turned off: then nothing is drawn.
+  const lines = all.filter((line) => names.includes(line.series.name));
   const minutes = data?.minutes ?? MINUTES;
   const bucketMs = (data?.bucket_seconds ?? 60) * 1000;
   // The oldest point's minute, so each point is labelled by its own.
@@ -302,15 +302,7 @@ export function ProviderMetrics({ className }: { className?: string }) {
                 key={line.series.name}
                 type="button"
                 aria-pressed={on}
-                // One line stays: the last one on cannot be turned off.
-                disabled={on && lines.length === 1}
-                title={
-                  on && lines.length === 1
-                    ? `${line.series.name} stays on: pick another before turning it off`
-                    : on
-                      ? `Stop drawing ${line.series.name}`
-                      : `Draw ${line.series.name} too`
-                }
+                title={on ? `Stop drawing ${line.series.name}` : `Draw ${line.series.name}`}
                 onClick={() =>
                   setPicked(
                     on
@@ -323,7 +315,6 @@ export function ProviderMetrics({ className }: { className?: string }) {
                   on
                     ? "border-border bg-muted/60 text-foreground"
                     : "border-transparent text-muted-foreground hover:bg-muted/40",
-                  on && lines.length === 1 && "cursor-default",
                 )}
               >
                 <span
@@ -349,9 +340,15 @@ export function ProviderMetrics({ className }: { className?: string }) {
             No provider served anything yet, so there is nothing to plot.
           </p>
         )}
+        {!isPending && !isError && !empty && lines.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            No provider picked, so there is nothing to plot.
+          </p>
+        )}
         {!isPending &&
           !isError &&
           !empty &&
+          lines.length > 0 &&
           measures.map((measure) => {
             const values = lines.map((line) => ({
               ...line,
