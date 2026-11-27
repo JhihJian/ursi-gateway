@@ -507,8 +507,16 @@ struct Series {
 async fn statistics(State(admin): State<Arc<Admin>>, Query(q): Query<Series>) -> Json<Value> {
     let minutes = q.minutes.unwrap_or(1440).clamp(1, 30 * 24 * 60) as u32;
     let prices = admin.process.log.prices();
-    Json(serde_json::to_value(admin.process.log.statistics().report(minutes, prices.as_deref()))
-        .unwrap_or_default())
+    Json(
+        serde_json::to_value(
+            admin
+                .process
+                .log
+                .statistics()
+                .report(minutes, prices.as_deref()),
+        )
+        .unwrap_or_default(),
+    )
 }
 
 /// `GET /ui/api/mcp/{name}/tools[?refresh=true]`: the tools server `name`

@@ -417,7 +417,9 @@ impl RequestLog {
             .then(|| terminal_size::terminal_size().map(|(w, _)| usize::from(w.0)))
             .flatten();
         let status = record.status.map_or("-".to_owned(), |s| s.to_string());
-        let lines = lay_out(parts(record, prices.as_deref()), width).into_iter().enumerate();
+        let lines = lay_out(parts(record, prices.as_deref()), width)
+            .into_iter()
+            .enumerate();
         let text: Vec<String> = lines
             .map(|(i, line)| {
                 // Each part escaped, so a client's text styles nothing.
