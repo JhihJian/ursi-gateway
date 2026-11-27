@@ -39,11 +39,11 @@ cached_input = 0.23
 [pricing.models."deepseek-chat"]
 input = 2.0
 output = 8.0
-cached_input = 0.5
-cache_write = 0.5
+cached_input = 0.04
+cache_write = 0.04
 
 # 可选：非高峰时段（表内时钟的 [from, to)，可多段；节假日按平日算）
-off_peak_rates = { input = 1.0, output = 4.0, cached_input = 0.2, cache_write = 0.2 }
+off_peak_rates = { input = 1.0, output = 4.0, cached_input = 0.02, cache_write = 0.02 }
 [[pricing.models.deepseek-chat.off_peak]]
 from = "0:30"
 to = "16:30"

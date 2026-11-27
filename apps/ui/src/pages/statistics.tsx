@@ -546,12 +546,7 @@ export function StatisticsPage() {
           label="Estimated, window"
           icon={CircleDollarSign}
           value={data && formatEstimated(totals.estimated, data.currency)}
-          hint={
-            data &&
-            (data.total.cost_estimated === null
-              ? "since start: no priced model yet"
-              : `${formatEstimated(data.total.cost_estimated, data.currency)} since start`)
-          }
+          hint={data && "cost lands per request and per window"}
         />
       </div>
 
