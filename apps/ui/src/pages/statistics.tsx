@@ -377,7 +377,9 @@ function TreeRow({
           </button>
         </span>
       </TableCell>
-      <TableCell colSpan={5} />
+      <TableCell className="text-xs text-muted-foreground">
+        {rows.length} model{rows.length === 1 ? "" : "s"}
+      </TableCell>
       <UsageCells point={pointOf(rows)} currency={currency} />
     </TableRow>
   );
