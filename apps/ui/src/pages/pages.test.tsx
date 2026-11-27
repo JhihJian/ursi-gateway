@@ -374,18 +374,37 @@ describe("StatisticsPage", () => {
     };
   }
 
-  it("sums the window, draws both models and estimates the worth", async () => {
+  it("opens on every provider summed, with the table's sums and worth", async () => {
     const calls = serveApi({ "GET /ui/api/statistics": () => json(report(360)) });
     renderPage(<StatisticsPage />);
-    expect((await screen.findAllByText("deepseek/deepseek-reasoner")).length).toBeGreaterThan(1);
-    expect(screen.getAllByText("openai/gpt-4o-mini").length).toBeGreaterThan(1);
+    // The page asked for the window it opens at, and draws the aggregate first.
+    expect(calls.some((c) => c.key === "GET /ui/api/statistics")).toBe(true);
+    expect(await screen.findByText("All providers")).toBeInTheDocument();
+    // Scope chips: the aggregate, each provider, each model.
+    expect(screen.getByRole("button", { name: "deepseek/deepseek-reasoner" })).toBeInTheDocument();
+    expect(screen.getByText("openai/gpt-4o-mini")).toBeInTheDocument();
     // Both rows, busiest last, with the worth of the priced model and a dash for the unpriced one.
-    expect(screen.getByText("openai")).toBeInTheDocument();
-    expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
+    expect(screen.getAllByText("openai").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("gpt-4o-mini").length).toBeGreaterThan(0);
     expect(screen.getAllByText("¥0.4166").length).toBeGreaterThan(0);
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
-    // The page asked for the window it opens at.
-    expect(calls.some((c) => c.key === "GET /ui/api/statistics")).toBe(true);
+  });
+
+  it("expands a model when its row is clicked, a provider by its name, All to fold back", async () => {
+    serveApi({ "GET /ui/api/statistics": () => json(report(360)) });
+    renderPage(<StatisticsPage />);
+    expect(await screen.findByText("All providers")).toBeInTheDocument();
+    // Clicking a model's row expands its own curve.
+    await userEvent.click(screen.getByText("gpt-4o-mini"));
+    expect(screen.queryByText("All providers")).not.toBeInTheDocument();
+    expect(screen.getByTitle("openai/gpt-4o-mini")).toBeInTheDocument(); // chart title
+    // Clicking the provider's name expands that provider's aggregate.
+    await userEvent.click(screen.getAllByRole("button", { name: "deepseek" })[0]);
+    expect(screen.getByTitle("deepseek")).toBeInTheDocument();
+    expect(screen.queryByTitle("openai/gpt-4o-mini")).not.toBeInTheDocument();
+    // All folds back to the aggregate.
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getByText("All providers")).toBeInTheDocument();
   });
 
   it("switches windows and asks again with the new minutes", async () => {
@@ -441,7 +460,7 @@ describe("StatisticsPage", () => {
     expect(screen.getAllByText(/this hour/).length).toBeGreaterThan(0);
   });
 
-  it("says there is nothing to plot when no model moved anything", async () => {
+  it("still draws the aggregate, empty, when no model moved anything", async () => {
     serveApi({
       "GET /ui/api/statistics": () =>
         json({
@@ -451,7 +470,8 @@ describe("StatisticsPage", () => {
         }),
     });
     renderPage(<StatisticsPage />);
-    expect(await screen.findByText(/No model served anything in this window/)).toBeInTheDocument();
+    expect(await screen.findByText("All providers")).toBeInTheDocument();
+    expect(screen.getByText(/Nothing moved through any model/)).toBeInTheDocument();
   });
 
   it("shows an error, not an empty page, when loading fails", async () => {

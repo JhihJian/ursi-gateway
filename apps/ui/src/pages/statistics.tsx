@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Activity, ArrowDownToLine, ArrowUpFromLine, CircleDollarSign } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -167,26 +167,93 @@ function MinuteReadout({
   );
 }
 
-/** One provider × model's chart: tokens in and out, a line each. */
+/** What the chart draws: everything, one provider, or one model. */
+type Focus =
+  | { kind: "all" }
+  | { kind: "provider"; provider: string }
+  | { kind: "model"; key: string };
+
+/** The page opens showing every provider together. */
+const FOCUS_ALL: Focus = { kind: "all" };
+
+/** The bucket-wise sum of some series; a bucket none of them holds is a gap. */
+function summed(series: (UsagePoint | null)[][]): (UsagePoint | null)[] {
+  const count = Math.max(0, ...series.map((points) => points.length));
+  const add = (a: UsagePoint, b: UsagePoint): UsagePoint => ({
+    requests: a.requests + b.requests,
+    errors: a.errors + b.errors,
+    input_tokens: a.input_tokens + b.input_tokens,
+    output_tokens: a.output_tokens + b.output_tokens,
+    cached_input_tokens: a.cached_input_tokens + b.cached_input_tokens,
+    cache_write_input_tokens: a.cache_write_input_tokens + b.cache_write_input_tokens,
+    cost_estimated: (a.cost_estimated ?? 0) + (b.cost_estimated ?? 0),
+  });
+  return Array.from({ length: count }, (_, i) => {
+    const held = series
+      .map((points) => points[i] ?? null)
+      .filter((p): p is UsagePoint => p !== null);
+    return held.length ? held.reduce(add) : null;
+  });
+}
+
+/** A round scope button: the aggregate, a provider, or one model. */
+function ScopeChip({
+  on,
+  onClick,
+  dot,
+  children,
+}: {
+  on: boolean;
+  onClick: () => void;
+  dot?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={cn(
+        "flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+        on
+          ? "border-border bg-muted/60 text-foreground"
+          : "border-transparent text-muted-foreground hover:bg-muted/40",
+      )}
+    >
+      {dot && (
+        <span
+          aria-hidden
+          className="size-2 rounded-full"
+          style={{ background: on ? dot : "currentColor" }}
+        />
+      )}
+      {children}
+    </button>
+  );
+}
+
+/** The focused scope's chart: tokens in and out, a line each. */
 function SeriesChart({
-  series,
+  label,
   color,
+  points,
   onHover,
   active,
   pointsMax,
 }: {
-  series: ModelUsageSeries;
+  label: string;
   color: string;
+  points: (UsagePoint | null)[];
   onHover: (index: number | null) => void;
   active: number | null;
   /** The most points a chart draws; more are thinned to this. */
   pointsMax: number;
 }) {
-  const step = Math.ceil(series.points.length / pointsMax);
-  const points = thinned(series.points, step);
-  const count = points.length;
+  const step = Math.ceil(points.length / pointsMax);
+  const drawn = thinned(points, step);
+  const count = drawn.length;
   const index = Math.max(0, Math.min(count - 1, active ?? count - 1));
-  const at = points[index];
+  const at = drawn[index];
   return (
     <section
       className="grid gap-1.5"
@@ -198,8 +265,8 @@ function SeriesChart({
       onPointerLeave={() => onHover(null)}
     >
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-xs font-medium" title={keyOf(series)}>
-          {keyOf(series)}
+        <span className="truncate text-sm font-medium" title={label}>
+          {label}
         </span>
         <span className="shrink-0 text-[11px] text-muted-foreground tabular">
           {at
@@ -207,10 +274,10 @@ function SeriesChart({
             : "—"}
         </span>
       </div>
-      <div className="relative h-20 touch-pan-y">
+      <div className="relative h-40 touch-pan-y">
         <Grid />
-        <Segments values={points.map((p) => p?.input_tokens ?? null)} color={color} />
-        <Segments values={points.map((p) => p?.output_tokens ?? null)} color={color} dim />
+        <Segments values={drawn.map((p) => p?.input_tokens ?? null)} color={color} />
+        <Segments values={drawn.map((p) => p?.output_tokens ?? null)} color={color} dim />
       </div>
     </section>
   );
@@ -243,7 +310,7 @@ function UsageCells({ point, currency }: { point: UsagePoint; currency: string }
 export function StatisticsPage() {
   const [minutes, setMinutes] = useState<number>(DEFAULT_MINUTES);
   const [active, setActive] = useState<number | null>(null);
-  const [picked, setPicked] = useState<string[]>([]);
+  const [focus, setFocus] = useState<Focus>(FOCUS_ALL);
   const { data, isPending, isError, error } = useStatistics(minutes);
 
   const points = data?.points ?? [];
@@ -256,9 +323,36 @@ export function StatisticsPage() {
   const from = data ? Date.parse(data.from) : Number.NaN;
   const at = points[index];
   const models = data?.models ?? [];
-  const shown = picked.length
-    ? models.filter((series) => picked.includes(keyOf(series)))
-    : models;
+
+  // What the chart draws: everything summed, one provider's rows summed,
+  // or one model's own curve. A scope with no row shows an empty chart.
+  const scopeOf = (scope: Focus): { label: string; points: (UsagePoint | null)[] } => {
+    if (scope.kind === "model") {
+      const series = models.find((m) => keyOf(m) === scope.key);
+      return { label: scope.key, points: series?.points ?? [] };
+    }
+    if (scope.kind === "provider") {
+      const rows = models.filter((m) => m.provider === scope.provider);
+      return {
+        label: scope.provider,
+        points: summed(rows.map((m) => m.points)),
+      };
+    }
+    return { label: "All providers", points: summed(models.map((m) => m.points)) };
+  };
+  const scope = scopeOf(focus);
+  const scopeColor =
+    focus.kind === "model"
+      ? palette[models.findIndex((m) => keyOf(m) === focus.key) % palette.length]
+      : focus.kind === "provider"
+        ? palette[models.findIndex((m) => m.provider === focus.provider) % palette.length]
+        : "#2563eb";
+  const providers = [...new Set(models.map((m) => m.provider))];
+
+  const pick = (next: Focus) => {
+    setFocus(next);
+    setActive(null);
+  };
 
   return (
     <div className="grid gap-4">
@@ -361,69 +455,63 @@ export function StatisticsPage() {
               <MinuteReadout from={from} count={count} index={index} bucketMs={bucketMs} />
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Models shown">
-            <button
-              type="button"
-              aria-pressed={picked.length === 0}
-              onClick={() => setPicked([])}
-              className={cn(
-                "rounded-full border px-2 py-0.5 text-[11px] transition-colors",
-                picked.length === 0
-                  ? "border-border bg-muted/60 text-foreground"
-                  : "border-transparent text-muted-foreground hover:bg-muted/40",
-              )}
-            >
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Scope shown">
+            <ScopeChip on={focus.kind === "all"} onClick={() => pick(FOCUS_ALL)}>
               All
-            </button>
-            {models.map((series, i) => {
-              const key = keyOf(series);
-              const color = palette[i % palette.length];
-              const on = picked.includes(key);
+            </ScopeChip>
+            {providers.map((provider) => {
+              const i = models.findIndex((m) => m.provider === provider);
               return (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={on}
-                  title={on ? `Stop drawing ${key}` : `Draw ${key}`}
-                  onClick={() => setPicked(on ? picked.filter((k) => k !== key) : [...picked, key])}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
-                    on
-                      ? "border-border bg-muted/60 text-foreground"
-                      : "border-transparent text-muted-foreground hover:bg-muted/40",
-                  )}
+                <ScopeChip
+                  key={provider}
+                  on={focus.kind === "provider" && focus.provider === provider}
+                  onClick={() =>
+                    pick(
+                      focus.kind === "provider" && focus.provider === provider
+                        ? FOCUS_ALL
+                        : { kind: "provider", provider },
+                    )
+                  }
+                  dot={palette[i % palette.length]}
                 >
-                  <span
-                    aria-hidden
-                    className="size-2 rounded-full"
-                    style={{ background: on ? color : "currentColor" }}
-                  />
+                  {provider}
+                </ScopeChip>
+              );
+            })}
+            {models.map((series) => {
+              const key = keyOf(series);
+              const i = models.indexOf(series);
+              return (
+                <ScopeChip
+                  key={key}
+                  on={focus.kind === "model" && focus.key === key}
+                  onClick={() =>
+                    pick(
+                      focus.kind === "model" && focus.key === key
+                        ? FOCUS_ALL
+                        : { kind: "model", key },
+                    )
+                  }
+                  dot={palette[i % palette.length]}
+                >
                   {key}
-                </button>
+                </ScopeChip>
               );
             })}
           </div>
         </div>
         <CardContent className="px-0">
           {isPending ? (
-            <Skeleton className="h-40 w-full" />
-          ) : models.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No model served anything in this window, so there is nothing to plot.
-            </p>
+            <Skeleton className="h-48 w-full" />
           ) : (
-            <div className="grid gap-x-6 gap-y-5 pt-4 md:grid-cols-2">
-              {shown.map((series) => (
-                <SeriesChart
-                  key={keyOf(series)}
-                  series={series}
-                  color={palette[models.indexOf(series) % palette.length]}
-                  onHover={setActive}
-                  active={active}
-                  pointsMax={PLOT_POINTS_MAX}
-                />
-              ))}
-            </div>
+            <SeriesChart
+              label={scope.label}
+              color={scopeColor}
+              points={scope.points}
+              onHover={setActive}
+              active={active}
+              pointsMax={PLOT_POINTS_MAX}
+            />
           )}
           {!isPending && models.length > 0 && (
             <div className="mt-2 flex justify-between text-[11px] text-muted-foreground tabular">
@@ -466,13 +554,34 @@ export function StatisticsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {[...models].reverse().map((series) => (
-                <TableRow key={keyOf(series)}>
-                  <TableCell>{series.provider}</TableCell>
+              {[...models].reverse().map((series) => {
+                const picked = focus.kind === "model" && focus.key === keyOf(series);
+                return (
+                <TableRow
+                  key={keyOf(series)}
+                  className={cn("cursor-pointer", picked && "bg-muted/50")}
+                  onClick={() =>
+                    pick(picked ? FOCUS_ALL : { kind: "model", key: keyOf(series) })
+                  }
+                >
+                  <TableCell>
+                    <button
+                      type="button"
+                      className="hover:underline"
+                      title={`Chart ${series.provider} as a whole`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        pick({ kind: "provider", provider: series.provider });
+                      }}
+                    >
+                      {series.provider}
+                    </button>
+                  </TableCell>
                   <TableCell className="font-medium">{series.model}</TableCell>
                   <UsageCells point={series} currency={data?.currency ?? "cny"} />
                 </TableRow>
-              ))}
+                );
+              })}
               {models.length === 0 && !isError && (
                 <TableRow>
                   <TableCell colSpan={7} className="text-muted-foreground">
