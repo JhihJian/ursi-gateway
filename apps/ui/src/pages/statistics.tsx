@@ -78,30 +78,25 @@ function Grid() {
   );
 }
 
-/** One measure of one series, drawn as a line where its minute holds a point. */
+/** One measure of one series, drawn as a line where its bucket holds a point. */
 function Segments({ values, color, dim }: { values: (number | null)[]; color: string; dim?: boolean }) {
   const count = values.length;
   const at = (i: number) => (count > 1 ? (i * 100) / (count - 1) : 50);
   const peak = Math.max(0.0001, ...values.map((v) => v ?? 0));
   const y = (v: number) => 38 - 34 * Math.min(1, v / peak);
-  const lines: string[] = [];
-  const dots: { x: number; y: number }[] = [];
-  let open = "";
-  let lone: { x: number; y: number } | null = null;
+  // Runs of consecutive held buckets draw as one line. A run of one has no
+  // line to show it, so it gets a small round dot instead.
+  const runs: { x: number; y: number }[][] = [];
+  let current: { x: number; y: number }[] = [];
   values.forEach((value, i) => {
     if (value === null) {
-      if (open) lines.push(open);
-      open = "";
-      if (lone) dots.push(lone);
-      lone = null;
+      if (current.length) runs.push(current);
+      current = [];
       return;
     }
-    const point = { x: at(i), y: y(value) };
-    open += `${open ? " L" : "M"}${point.x.toFixed(2)},${point.y.toFixed(2)}`;
-    lone = point;
+    current.push({ x: at(i), y: y(value) });
   });
-  if (open) lines.push(open);
-  if (lone) dots.push(lone);
+  if (current.length) runs.push(current);
   return (
     <svg
       viewBox="0 0 100 40"
@@ -109,22 +104,35 @@ function Segments({ values, color, dim }: { values: (number | null)[]; color: st
       className="absolute inset-0 h-full w-full overflow-visible"
       aria-hidden
     >
-      {lines.map((d, i) => (
-        <path
-          key={i}
-          d={d}
-          fill="none"
-          stroke={color}
-          strokeOpacity={dim ? 0.45 : 1}
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      ))}
-      {dots.map((dot, i) => (
-        <circle key={i} cx={dot.x} cy={dot.y} r="0.9" fill={color} fillOpacity={dim ? 0.45 : 1} />
-      ))}
+      {runs
+        .filter((run) => run.length > 1)
+        .map((run, i) => (
+          <path
+            key={i}
+            d={run.map((p, j) => `${j ? "L" : "M"}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join("")}
+            fill="none"
+            stroke={color}
+            strokeOpacity={dim ? 0.45 : 1}
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+      {runs
+        .filter((run) => run.length === 1)
+        .map((run, i) => (
+          <path
+            key={`dot-${i}`}
+            d={`M${run[0].x.toFixed(2)},${run[0].y.toFixed(2)} l0.0001,0`}
+            fill="none"
+            stroke={color}
+            strokeOpacity={dim ? 0.45 : 1}
+            strokeWidth="3"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
     </svg>
   );
 }
