@@ -32,7 +32,7 @@ function Stats() {
     <div
       className={cn(
         "grid grid-cols-2 gap-3 md:grid-cols-3",
-        t?.cost_usd !== undefined ? "xl:grid-cols-7" : "xl:grid-cols-6",
+        t?.cost !== undefined ? "xl:grid-cols-7" : "xl:grid-cols-6",
       )}
     >
       <StatCard label="Requests" icon={Activity} value={t && formatCount(t.requests)} hint="since start" />
@@ -44,8 +44,8 @@ function Stats() {
       />
       <StatCard label="Tokens in" icon={ArrowDownToLine} value={t && formatCount(t.input_tokens)} hint="prompt" />
       <StatCard label="Tokens out" icon={ArrowUpFromLine} value={t && formatCount(t.output_tokens)} hint="completion" />
-      {t?.cost_usd !== undefined && (
-        <StatCard label="Cost" icon={DollarSign} value={formatCost(t.cost_usd)} hint="since start" />
+      {t?.cost !== undefined && (
+        <StatCard label="Cost" icon={DollarSign} value={formatCost(t.cost)} hint="since start" />
       )}
       <StatCard label="In flight" icon={Loader} value={t && formatCount(t.in_flight)} hint="right now" />
       <StatCard

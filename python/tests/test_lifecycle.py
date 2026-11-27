@@ -72,7 +72,7 @@ def test_requests_and_providers(gw):
 def test_export_requests_filters_and_costs(fake):
     config = {
         **config_for(fake),
-        "models": {"openai/fake-1": {"pricing": {"input": 1_000_000, "output": 1_000_000}}},
+        "pricing.models.openai/fake-1": {"input": 1_000_000, "output": 1_000_000},
     }
     with rg.Gateway(config=config) as gw:
         gw.request("POST", "/v1/chat/completions", json=CHAT)
@@ -85,7 +85,7 @@ def test_export_requests_filters_and_costs(fake):
         with pytest.raises(rg.GatewayError, match="jsonl or csv"):
             gw.export_requests("xml")
         record = json.loads(lines[0])
-        assert record["cost_usd"] == record["usage"]["input_tokens"] + record["usage"]["output_tokens"]
+        assert record["cost"] == record["usage"]["input_tokens"] + record["usage"]["output_tokens"]
 
 
 def test_admin_api_off_is_a_gateway_error(fake):

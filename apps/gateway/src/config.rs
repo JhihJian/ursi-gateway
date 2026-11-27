@@ -203,9 +203,16 @@ pub struct Config {
     /// Models declared by `provider/model`, each a card (`pricing`,
     /// `display_name`, `context_window`, `capabilities`, ...) laid over what
     /// the provider's list says of it, or the whole of what is known of a
-    /// model it does not list. A call's cost is its model's `pricing`.
+    /// model it does not list. A card's `pricing` is what the model's page
+    /// and the `cheapest` pick say, not what a request is charged.
     #[serde(default, deserialize_with = "models")]
     pub models: IndexMap<String, Model>,
+    /// The price list a call is charged by: one currency, one clock and the
+    /// rates of each model by its name. Every provider serves the same
+    /// model at the same price: the name is what a bill prices, not where
+    /// a call went. Unset: nothing is charged.
+    #[serde(default, deserialize_with = "pricing")]
+    pub pricing: PricingConfig,
     /// Retired: `models`, each with its `pricing`. Refused with how.
     #[serde(default)]
     pub prices: Option<serde::de::IgnoredAny>,
@@ -284,6 +291,7 @@ impl Default for Config {
             body_limit: None,
             ws_message_limit: None,
             models: IndexMap::new(),
+            pricing: PricingConfig::default(),
             prices: None,
             shutdown_grace: None,
             client_keys: Vec::new(),
@@ -902,6 +910,7 @@ fn size<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
     };
     let bytes = match text {
         Number::Count(bytes) => bytes,
+        Number::Float(_) => return Err(serde::de::Error::custom("a byte count is a whole number")),
         Number::Text(text) => text
             .trim()
             .parse::<bytesize::ByteSize>()
@@ -917,11 +926,275 @@ fn size<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
     }
 }
 
-/// A count, or text that says one with a unit.
+/// The price list a call is charged by: one currency, one clock and the
+/// rates of each model by its name.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PricingConfig {
+    /// The currency the rates are of, as the API and UI show it, such as
+    /// `cny` or `usd`.
+    pub currency: Option<String>,
+    /// The fixed UTC offset of the clock the off-peak spans are of, in
+    /// hours: `8` means UTC+8. Every span keeps whole hours, so a fixed
+    /// offset is all a clock needs; a clock with summer time has none
+    /// here.
+    #[serde(default, deserialize_with = "pricing_utc_offset")]
+    pub utc_offset: Option<f64>,
+    /// Each model's rates, by the name a request's `model` says, with or
+    /// without a `vendor/` prefix.
+    #[serde(default)]
+    pub models: IndexMap<String, ModelRates>,
+}
+
+impl PricingConfig {
+    /// The currency, or `cny` when none is given: the list's rates are
+    /// prices a bill writes, and this gateway's own bills are yuan's.
+    pub fn currency(&self) -> &str {
+        self.currency.as_deref().unwrap_or("cny")
+    }
+
+    /// The clock's offset from UTC, in minutes; UTC when unset.
+    pub fn utc_offset_minutes(&self) -> i64 {
+        (self.utc_offset.unwrap_or(0.0) * 60.0).round() as i64
+    }
+
+    /// Each model's entry as the price table holds it: the name a
+    /// request may say it by, and its rates with the spans its
+    /// off-peak runs in.
+    pub fn entries(&self) -> Vec<(String, EntryRates)> {
+        self.models
+            .iter()
+            .map(|(name, rates)| (name.clone(), rates.rates()))
+            .collect()
+    }
+}
+
+/// One model's rates, per million tokens in the list's currency, as
+/// `[pricing.models.NAME]` writes them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRates {
+    /// Of each input token not served from or written to a cache.
+    pub input: f64,
+    /// Of each output token.
+    pub output: f64,
+    /// Of each input token read from a cache. The input rate when unset.
+    pub cached_input: Option<f64>,
+    /// Of each input token written to a cache. The input rate when unset;
+    /// `0` prices a limited-time free store.
+    pub cache_write: Option<f64>,
+    /// The span of the list's day the off-peak rates run: `{ from =
+    /// "0:30", to = "16:30" }`, several of them, or none for one rate all
+    /// day, holidays as weekdays.
+    #[serde(default)]
+    pub off_peak: Option<OffPeak>,
+    /// The off-peak rates. With no `off_peak` spans, refused.
+    pub off_peak_rates: Option<RatesConfig>,
+}
+
+impl ModelRates {
+    /// The entry as the table holds it: the peak rates, and the
+    /// off-peak's with the peak's where one is unset.
+    fn rates(&self) -> EntryRates {
+        let peak = self.base_rates();
+        let off_peak = self
+            .off_peak_rates
+            .as_ref()
+            .map(|rates| rates.with_defaults_from(&peak));
+        EntryRates {
+            peak,
+            off_peak,
+            spans: self.off_peak_spans(),
+        }
+    }
+
+    fn base_rates(&self) -> Rates {
+        Rates {
+            input: self.input,
+            output: self.output,
+            cached_input: self.cached_input.unwrap_or(self.input),
+            cache_write: self.cache_write.unwrap_or(self.input),
+        }
+    }
+
+    fn off_peak_spans(&self) -> Vec<(i64, i64)> {
+        let Some(off_peak) = &self.off_peak else {
+            return Vec::new();
+        };
+        off_peak
+            .0
+            .iter()
+            .map(|span| (span.from.minute(), span.to.minute()))
+            .collect()
+    }
+}
+
+/// The spans an entry's off-peak rates run in: one, or several.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OffPeak(Vec<Span>);
+
+/// One `[from, to)` span of the list's day, in hours and minutes.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Span {
+    /// The minute it starts, inclusive.
+    #[serde(deserialize_with = "hour_minute")]
+    pub from: HourMinute,
+    /// The minute it ends, exclusive.
+    #[serde(deserialize_with = "hour_minute")]
+    pub to: HourMinute,
+}
+
+/// An hour of a day, as `"0:30"` or `16` says it.
+#[derive(Debug, Clone, Copy)]
+pub struct HourMinute(i64);
+
+impl HourMinute {
+    /// The minute of its day, `from` inclusive to `to` exclusive.
+    pub fn minute(self) -> i64 {
+        self.0
+    }
+}
+
+/// One entry's rates as the price table holds them: the peak ones, and
+/// the off-peak's with the spans of the list's day they run in.
+#[derive(Debug, Clone)]
+pub struct EntryRates {
+    /// The rates the rest of the day runs at.
+    pub peak: Rates,
+    /// The rates the spans run at, unset when one list serves all day.
+    pub off_peak: Option<Rates>,
+    /// Each span's `[from, to)`, in minutes of the list's day.
+    pub spans: Vec<(i64, i64)>,
+}
+
+/// One entry's rates, per million tokens in the list's currency, as
+/// `[pricing.models.NAME]` writes them at the entry's top, or under
+/// `off_peak_rates`.
+#[derive(Debug, Clone, Copy)]
+pub struct Rates {
+    /// Of each input token not served from or written to a cache.
+    pub input: f64,
+    /// Of each output token.
+    pub output: f64,
+    /// Of each input token read from a cache.
+    pub cached_input: f64,
+    /// Of each input token written to a cache.
+    pub cache_write: f64,
+}
+
+/// One entry's rates, per million tokens in the list's currency, as
+/// `[pricing.models.NAME]` writes them at the entry's top, or under
+/// `off_peak_rates`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RatesConfig {
+    /// Of each input token not served from or written to a cache.
+    pub input: Option<f64>,
+    /// Of each output token.
+    pub output: Option<f64>,
+    /// Of each input token read from a cache.
+    pub cached_input: Option<f64>,
+    /// Of each input token written to a cache.
+    pub cache_write: Option<f64>,
+}
+
+impl RatesConfig {
+    /// The rates, with `base`'s where one is unset.
+    fn with_defaults_from(&self, base: &Rates) -> Rates {
+        Rates {
+            input: self.input.unwrap_or(base.input),
+            output: self.output.unwrap_or(base.output),
+            cached_input: self.cached_input.unwrap_or(base.cached_input),
+            cache_write: self.cache_write.unwrap_or(base.cache_write),
+        }
+    }
+}
+
+/// Each model of a [`PricingConfig`], its rates validated.
+fn pricing<'de, D: Deserializer<'de>>(d: D) -> Result<PricingConfig, D::Error> {
+    let pricing = PricingConfig::deserialize(d)?;
+    let bad = |key: &str, why: &str| serde::de::Error::custom(format!("pricing: {key}: {why}"));
+    if let Some(offset) = pricing.utc_offset
+        && (!offset.is_finite() || offset.abs() > 14.0)
+    {
+        return Err(bad(
+            "utc_offset",
+            "it is an hour offset such as 8 or -5, within ±14",
+        ));
+    }
+    if pricing.currency.as_deref().is_some_and(str::is_empty) {
+        return Err(bad("currency", "name it, such as `cny`"));
+    }
+    for (name, rates) in &pricing.models {
+        let mut rates_of = [rates.input, rates.output]
+            .into_iter()
+            .chain(rates.cached_input)
+            .chain(rates.cache_write)
+            .chain(
+                rates
+                    .off_peak_rates
+                    .iter()
+                    .flat_map(|r| [r.input, r.output, r.cached_input, r.cache_write])
+                    .flatten(),
+            );
+        if rates_of.any(|rate| !rate.is_finite() || rate < 0.0) {
+            return Err(bad(name, "a rate must be a number, 0 or more"));
+        }
+        if rates.off_peak_rates.is_some() && rates.off_peak.is_none() {
+            return Err(bad(name, "off_peak_rates needs an off_peak to run in"));
+        }
+        if let Some(off_peak) = &rates.off_peak {
+            for span in &off_peak.0 {
+                if span.from.minute() >= span.to.minute() {
+                    return Err(bad(
+                        name,
+                        "each off_peak runs from its `from` up to its `to`, so from < to",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(pricing)
+}
+
+/// An hour of the day, as `"H:MM"` says it, or a whole number of hours.
+fn hour_minute<'de, D: Deserializer<'de>>(d: D) -> Result<HourMinute, D::Error> {
+    let text = String::deserialize(d)?;
+    let bad = || serde::de::Error::custom(format!("'{text}' is not a time of day such as '0:30'"));
+    let (h, m) = text.split_once(':').ok_or_else(bad)?;
+    let hours: u64 = h.trim().parse().map_err(|_| bad())?;
+    let minutes: u64 = m.trim().parse().map_err(|_| bad())?;
+    if minutes >= 60 {
+        return Err(bad());
+    }
+    let minute = (hours * 60 + minutes) as i64;
+    if minute > 24 * 60 {
+        return Err(bad());
+    }
+    Ok(HourMinute(minute))
+}
+
+/// The UTC offset of the price list's clock, in hours: a number, or text
+/// such as `"8"` or `"-5"`.
+fn pricing_utc_offset<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let number = match Option::<Number>::deserialize(d)? {
+        None => return Ok(None),
+        Some(Number::Count(hours)) => hours as f64,
+        Some(Number::Float(hours)) => hours,
+        Some(Number::Text(text)) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| serde::de::Error::custom(format!("'{text}' is not an hour offset such as 8")))?,
+    };
+    Ok(Some(number))
+}
+
+/// A count, a float, or text that says one with a unit.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Number {
     Count(u64),
+    Float(f64),
     Text(String),
 }
 
@@ -972,6 +1245,9 @@ fn span<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
     Ok(match Option::<Number>::deserialize(d)? {
         None => None,
         Some(Number::Count(seconds)) => Some(Duration::from_secs(seconds)),
+        Some(Number::Float(_)) => {
+            return Err(serde::de::Error::custom("a duration is a whole number of seconds"));
+        }
         Some(Number::Text(text)) => Some(parse_duration(&text).map_err(serde::de::Error::custom)?),
     })
 }

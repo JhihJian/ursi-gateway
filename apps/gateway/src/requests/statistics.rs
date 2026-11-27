@@ -1,9 +1,9 @@
 //! What the requests moved, worth and all: the usage of every
 //! provider × model, a minute at a time for the last day, and since the
-//! gateway began. The cost of a minute is an estimate from the internal
-//! price list ([`pricing`]), read out when the numbers are asked for; the
-//! config-priced `cost_usd` of a request is a different number and stays
-//! in the log.
+//! gateway began. The cost of a bucket is an estimate from the config's
+//! price list ([`pricing`]), read out when the numbers are asked for;
+//! the price a request itself was charged at is a different number and
+//! stays in the log.
 //!
 //! The minutes sit on wall-clock minutes, so curves align with the
 //! providers' series. A minute with no finished request has no point, and
@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime};
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use super::pricing;
+use super::pricing::{self, PriceTable};
 use super::record::{RequestRecord, rfc3339};
 
 /// How many minutes the ledger holds: a day of them.
@@ -31,7 +31,7 @@ const MODELS_MAX: usize = 128;
 
 /// The epoch minute now: a minute of wall-clock time, as the ledger and
 /// the price list speak of minutes.
-pub(super) fn epoch_minute() -> i64 {
+pub(crate) fn epoch_minute() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -228,8 +228,8 @@ pub struct StatisticsReport {
     /// How much of the window the gateway really covered: its age, or the
     /// window, whichever ends first.
     pub seconds: f64,
-    /// The currency the estimates are of.
-    pub currency: &'static str,
+    /// The currency the estimates are of, the config's price list's.
+    pub currency: String,
     /// Every request since the gateway began, its minutes gone.
     pub total: UsagePoint,
     /// All usage, a minute at a time, oldest first; `null` for a minute
@@ -321,11 +321,11 @@ impl Statistics {
     /// month of hour slots, still oldest first with the newest point the
     /// bucket now sits in. A request a clock set back dated lands in its
     /// own bucket, and shows when the window reaches it.
-    pub fn report(&self, minutes: u32) -> StatisticsReport {
+    pub fn report(&self, minutes: u32, prices: Option<&PriceTable>) -> StatisticsReport {
         let span = minutes as i64;
         let end = epoch_minute();
         if span > DAY as i64 {
-            return self.hour_report(span, end);
+            return self.hour_report(span, end, prices);
         }
         let start = end - (span - 1);
         let seconds = (self.started.elapsed().as_secs_f64()).min(minutes as f64 * 60.0);
@@ -353,17 +353,20 @@ impl Statistics {
                     continue;
                 };
                 let mut point = UsagePoint::from(&slot);
-                point.cost_estimated = pricing::estimate(
-                    &key.model,
-                    when,
-                    pricing::Tokens {
-                        input: slot.input_tokens,
-                        cached: slot.cached_input_tokens,
-                        cache_write: slot.cache_write_input_tokens,
-                        output: slot.output_tokens,
-                    },
-                )
-                .map(|(_, worth)| worth);
+                point.cost_estimated = prices.and_then(|prices| {
+                    pricing::estimate(
+                        prices,
+                        &key.model,
+                        when,
+                        pricing::Tokens {
+                            input: slot.input_tokens,
+                            cached: slot.cached_input_tokens,
+                            cache_write: slot.cache_write_input_tokens,
+                            output: slot.output_tokens,
+                        },
+                    )
+                    .map(|(_, worth)| worth)
+                });
                 sums.requests += point.requests;
                 sums.errors += point.errors;
                 sums.input_tokens += point.input_tokens;
@@ -417,7 +420,7 @@ impl Statistics {
                 SystemTime::UNIX_EPOCH + std::time::Duration::from_secs((start * 60) as u64),
             ),
             seconds,
-            currency: "cny",
+            currency: prices.map_or_else(|| "cny".to_owned(), |p| p.currency.clone()),
             total: UsagePoint::from(&*self.total.lock()),
             points,
             models: rows,
@@ -430,7 +433,7 @@ impl Statistics {
     /// full hour; the last is the hour now, which has run only as far
     /// as it has, as the minute view's newest point does. `seconds`
     /// stays the honest cover of the whole window.
-    fn hour_report(&self, span: i64, end: i64) -> StatisticsReport {
+    fn hour_report(&self, span: i64, end: i64, prices: Option<&PriceTable>) -> StatisticsReport {
         let now_hour = end / 60;
         let last_hour = now_hour;
         let hours = (span / 60).clamp(1, HOURS_MAX as i64);
@@ -457,17 +460,20 @@ impl Statistics {
                     continue;
                 };
                 let mut point = UsagePoint::from(&slot);
-                point.cost_estimated = pricing::estimate(
-                    &key.model,
-                    hour * 60,
-                    pricing::Tokens {
-                        input: slot.input_tokens,
-                        cached: slot.cached_input_tokens,
-                        cache_write: slot.cache_write_input_tokens,
-                        output: slot.output_tokens,
-                    },
-                )
-                .map(|(_, worth)| worth);
+                point.cost_estimated = prices.and_then(|prices| {
+                    pricing::estimate(
+                        prices,
+                        &key.model,
+                        hour * 60,
+                        pricing::Tokens {
+                            input: slot.input_tokens,
+                            cached: slot.cached_input_tokens,
+                            cache_write: slot.cache_write_input_tokens,
+                            output: slot.output_tokens,
+                        },
+                    )
+                    .map(|(_, worth)| worth)
+                });
                 sums.requests += point.requests;
                 sums.errors += point.errors;
                 sums.input_tokens += point.input_tokens;
@@ -520,7 +526,7 @@ impl Statistics {
                 SystemTime::UNIX_EPOCH + std::time::Duration::from_secs((first_hour * 3600) as u64),
             ),
             seconds,
-            currency: "cny",
+            currency: prices.map_or_else(|| "cny".to_owned(), |p| p.currency.clone()),
             total: UsagePoint::from(&*self.total.lock()),
             points,
             models: rows,
@@ -563,10 +569,56 @@ mod tests {
                 cache_write_input_tokens: 0,
                 seconds: None,
             }),
-            cost_usd: None,
+            cost: None,
             steps: Vec::new(),
             error: None,
         }
+    }
+
+    /// DeepSeek's published list, as the config's `[pricing]` writes
+    /// it: prices in 元 per million tokens, its clock Beijing's, the
+    /// minutes 0:30 to 16:30 of its day off-peak and the rest peak.
+    fn prices() -> PriceTable {
+        let pricing: crate::config::PricingConfig = toml::from_str(
+            r#"
+            currency = "cny"
+            utc_offset = 8.0
+
+            [models.deepseek-chat]
+            input = 2.0
+            output = 8.0
+            cached_input = 0.04
+            cache_write = 0.04
+
+            [models.deepseek-chat.off_peak_rates]
+            input = 1.0
+            output = 4.0
+            cached_input = 0.02
+            cache_write = 0.02
+
+            [[models.deepseek-chat.off_peak]]
+            from = "0:30"
+            to = "16:30"
+
+            [models.deepseek-reasoner]
+            input = 9.0
+            output = 27.0
+            cached_input = 0.3
+            cache_write = 0.3
+
+            [models.deepseek-reasoner.off_peak_rates]
+            input = 4.5
+            output = 13.5
+            cached_input = 0.15
+            cache_write = 0.15
+
+            [[models.deepseek-reasoner.off_peak]]
+            from = "0:30"
+            to = "16:30"
+            "#,
+        )
+        .unwrap();
+        PriceTable::of_config(&pricing).unwrap()
     }
 
     #[test]
@@ -583,7 +635,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 10, 10),
             false,
         );
-        let report = stats.report(5);
+        let report = stats.report(5, Some(&prices()));
         assert_eq!(report.points.len(), 5);
         assert!(report.points[0].is_none(), "four minutes ago");
         assert!(report.points[3].is_none(), "the minute before");
@@ -599,7 +651,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 1, 1),
             false,
         );
-        let report = stats.report(10);
+        let report = stats.report(10, Some(&prices()));
         assert_eq!(report.points.len(), 10);
         assert!(
             report.points[6]
@@ -626,7 +678,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 3, 0),
             false,
         );
-        let report = stats.report(2);
+        let report = stats.report(2, Some(&prices()));
         assert_eq!(report.points[0].as_ref().unwrap().input_tokens, 3);
         assert_eq!(report.points[1].as_ref().unwrap().input_tokens, 7);
     }
@@ -635,7 +687,7 @@ mod tests {
     fn a_request_without_a_row_still_counts_in_the_whole() {
         let stats = Statistics::new();
         stats.note(epoch_minute(), &record(None, None, 100, 50), false);
-        let report = stats.report(1);
+        let report = stats.report(1, Some(&prices()));
         let point = report.points[0].as_ref().unwrap();
         assert_eq!(point.input_tokens, 100);
         assert_eq!(point.output_tokens, 50);
@@ -655,7 +707,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 0, 0),
             false,
         );
-        let report = stats.report(1);
+        let report = stats.report(1, Some(&prices()));
         let point = report.points[0].as_ref().unwrap();
         assert_eq!((point.requests, point.errors), (2, 1));
         assert_eq!(point.input_tokens, 0);
@@ -674,7 +726,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 300, 0),
             false,
         );
-        let report = stats.report(2);
+        let report = stats.report(2, Some(&prices()));
         let [row] = &report.models[..] else {
             panic!("one row");
         };
@@ -691,7 +743,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 1, 1),
             false,
         );
-        let report = stats.report(2);
+        let report = stats.report(2, Some(&prices()));
         assert!(report.models.is_empty(), "its minute is out of the window");
         assert_eq!(report.points.len(), 2);
     }
@@ -711,7 +763,7 @@ mod tests {
             &record(Some("openai"), Some("deepseek-chat"), 1, 0),
             false,
         );
-        let report = stats.report(1);
+        let report = stats.report(1, Some(&prices()));
         let mut names: Vec<_> = report
             .models
             .iter()
@@ -744,7 +796,7 @@ mod tests {
         );
         // One ring: the later, day-old write displaced the minute now,
         // its slot's namesake a day away.
-        let report = stats.report(DAY as u32);
+        let report = stats.report(DAY as u32, Some(&prices()));
         assert!(report.points[0].is_none(), "nothing else a day ago");
         assert!(
             report.points.last().unwrap().is_none(),
@@ -792,7 +844,7 @@ mod tests {
                 false,
             );
         }
-        let report = stats.report(1);
+        let report = stats.report(1, Some(&prices()));
         assert_eq!(report.total.requests, DAY as u32 * 2);
         assert_eq!(report.total.input_tokens, DAY as u64 * 2);
     }
@@ -805,7 +857,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 1_000_000, 0),
             false,
         );
-        let report = stats.report(1);
+        let report = stats.report(1, Some(&prices()));
         let cost = report.points[0].as_ref().unwrap().cost_estimated.unwrap();
         // Whatever hour it is, a million input tokens are the model's
         // off-peak or its peak price: 1 元 or 2.
@@ -818,6 +870,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfigured_list_prices_nothing_and_names_the_yuan() {
+        let stats = Statistics::new();
+        stats.note(
+            epoch_minute(),
+            &record(Some("ds"), Some("deepseek-chat"), 1_000_000, 0),
+            false,
+        );
+        let report = stats.report(1, None);
+        let point = report.points[0].as_ref().unwrap();
+        assert_eq!(point.cost_estimated, None);
+        assert_eq!(report.currency, "cny");
+    }
+
+    #[test]
     fn an_unpriced_models_minutes_cost_nothing() {
         let stats = Statistics::new();
         stats.note(
@@ -825,7 +891,7 @@ mod tests {
             &record(Some("x"), Some("gpt-4o"), 1_000_000, 0),
             false,
         );
-        let report = stats.report(1);
+        let report = stats.report(1, Some(&prices()));
         let point = report.points[0].as_ref().unwrap();
         assert_eq!(point.cost_estimated, None);
         let [row] = &report.models[..] else {
@@ -853,7 +919,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 500_000, 0),
             false,
         );
-        let report = stats.report(2);
+        let report = stats.report(2, Some(&prices()));
         let whole: f64 = report
             .points
             .iter()
@@ -883,7 +949,7 @@ mod tests {
             false,
         );
         stats.note(now, &record(Some("ds"), Some("deepseek-chat"), 3, 0), false);
-        let report = stats.report(7 * 24 * 60);
+        let report = stats.report(7 * 24 * 60, Some(&prices()));
         assert_eq!(report.bucket_minutes, 60);
         assert_eq!(report.bucket_seconds, 3600);
         let points = report.points.as_slice();
@@ -913,7 +979,7 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 1_000_000, 0),
             false,
         );
-        let report = stats.report(3 * 24 * 60);
+        let report = stats.report(3 * 24 * 60, Some(&prices()));
         // The full hour before this one prices at one rate, whole.
         let cost = report.points[report.points.len() - 2]
             .as_ref()
@@ -932,10 +998,10 @@ mod tests {
             &record(Some("ds"), Some("deepseek-chat"), 1, 0),
             false,
         );
-        let report = stats.report(10 * 24 * 60);
+        let report = stats.report(10 * 24 * 60, Some(&prices()));
         assert_eq!(report.bucket_minutes, 60);
         assert_eq!(report.points.as_slice().len(), 10 * 24, "ten days of hours");
-        let report = stats.report(60 * 24 * 60);
+        let report = stats.report(60 * 24 * 60, Some(&prices()));
         assert_eq!(
             report.points.as_slice().len(),
             HOURS_MAX,

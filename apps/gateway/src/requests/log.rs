@@ -16,6 +16,7 @@ use tokio::sync::broadcast;
 
 use super::KEPT;
 use super::metrics::{self, Metrics, Sample};
+use super::pricing::{self, PriceTable};
 use super::record::{RequestRecord, clip, rfc3339};
 use super::statistics::{self, Statistics};
 use crate::config::Config;
@@ -29,9 +30,10 @@ pub struct Totals {
     pub in_flight: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// The sum of the requests' `cost_usd`; present once one has a cost.
+    /// The sum of the requests' `cost`; present once one has a cost, in
+    /// the price list's currency.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
+    pub cost: Option<f64>,
 }
 
 /// A provider's finished requests and the tokens they moved, since the
@@ -126,6 +128,9 @@ struct Kept {
     /// The most requests held in `recent`.
     capacity: usize,
     format: LogFormat,
+    /// The config's price list the kept requests were charged by, and
+    /// the estimates of the statistics are read out at.
+    prices: Option<std::sync::Arc<PriceTable>>,
     recent: VecDeque<Arc<Entry>>,
     totals: Totals,
     providers: HashMap<String, ProviderStats>,
@@ -154,6 +159,7 @@ impl RequestLog {
             kept: Mutex::new(Kept {
                 capacity: config.plugins.request_log.history.unwrap_or(KEPT),
                 format: config.log,
+                prices: pricing::PriceTable::of_config(&config.pricing).map(Arc::new),
                 recent: VecDeque::new(),
                 totals: Totals::default(),
                 providers: HashMap::new(),
@@ -166,13 +172,30 @@ impl RequestLog {
     }
 
     /// Applies a reloaded `config`: what is kept stays, up to its
-    /// `request_log.history`.
+    /// `request_log.history`; requests after it are charged at the new
+    /// list, and the statistics' estimates read out at it.
     pub fn configure(&self, config: &Config) {
         let mut kept = self.kept();
         kept.capacity = config.plugins.request_log.history.unwrap_or(KEPT);
         kept.format = config.log;
+        kept.prices = pricing::PriceTable::of_config(&config.pricing).map(Arc::new);
         while kept.recent.len() > kept.capacity {
             kept.recent.pop_front();
+        }
+    }
+
+    /// The price list the requests are charged by, `None` when the
+    /// config prices no model.
+    pub fn prices(&self) -> Option<std::sync::Arc<PriceTable>> {
+        self.kept().prices.clone()
+    }
+
+    /// Adds what a call to a provider cost to the cost of the request in
+    /// `extensions`, at the price list's rates. The worth is in the
+    /// list's currency, whatever that is.
+    pub(super) fn charge(&self, extensions: &Extensions, worth: f64) {
+        if let Some(Tracked(entry)) = extensions.get::<Tracked>() {
+            *entry.record().cost.get_or_insert(0.0) += worth;
         }
     }
 
@@ -301,7 +324,7 @@ impl RequestLog {
             ttfb_ms: None,
             stream: false,
             usage: None,
-            cost_usd: None,
+            cost: None,
             steps: Vec::new(),
             error: None,
         };
@@ -351,8 +374,8 @@ impl RequestLog {
                 totals.input_tokens += usage.input_tokens;
                 totals.output_tokens += usage.output_tokens;
             }
-            if let Some(cost) = record.cost_usd {
-                *totals.cost_usd.get_or_insert(0.0) += cost;
+            if let Some(cost) = record.cost {
+                *totals.cost.get_or_insert(0.0) += cost;
             }
             if let Some(provider) = &record.provider {
                 kept.providers
@@ -374,6 +397,7 @@ impl RequestLog {
     /// Writes a finished request to stderr: a warning if it was refused, an
     /// error if it failed.
     fn print(&self, format: LogFormat, record: &RequestRecord) {
+        let prices = self.kept().prices.clone();
         let level = match record.status {
             _ if record.error.is_some() => Level::Error,
             Some(s) if s >= 500 => Level::Error,
@@ -393,7 +417,7 @@ impl RequestLog {
             .then(|| terminal_size::terminal_size().map(|(w, _)| usize::from(w.0)))
             .flatten();
         let status = record.status.map_or("-".to_owned(), |s| s.to_string());
-        let lines = lay_out(parts(record), width).into_iter().enumerate();
+        let lines = lay_out(parts(record, prices.as_deref()), width).into_iter().enumerate();
         let text: Vec<String> = lines
             .map(|(i, line)| {
                 // Each part escaped, so a client's text styles nothing.
@@ -433,7 +457,7 @@ const PREFIX: usize = 20;
 
 /// One finished request, after its status: how long it took, what it asked
 /// of whom, then the details, its id, and why it failed.
-fn parts(r: &RequestRecord) -> Vec<Part> {
+fn parts(r: &RequestRecord, prices: Option<&PriceTable>) -> Vec<Part> {
     let mut parts = Vec::new();
     // A tail part may go on a line of its own.
     let mut push = |before, text: String, style, tail| {
@@ -479,8 +503,8 @@ fn parts(r: &RequestRecord) -> Vec<Part> {
             details.push(format!("{seconds} s of audio"));
         }
     }
-    if let Some(cost) = r.cost_usd.filter(|c| *c > 0.0) {
-        details.push(usd(cost));
+    if let Some(cost) = r.cost.filter(|c| *c > 0.0) {
+        details.push(worth(prices, cost));
     }
     if !r.steps.is_empty() {
         let tools: usize = r.steps.iter().map(|s| s.tools.len()).sum();
@@ -508,7 +532,7 @@ fn parts(r: &RequestRecord) -> Vec<Part> {
 /// The line of `parts`, unstyled.
 #[cfg(test)]
 fn line(r: &RequestRecord) -> String {
-    parts(r)
+    parts(r, None)
         .iter()
         .map(|p| format!("{}{}", p.before, p.text))
         .collect()
@@ -576,22 +600,26 @@ fn duration(ms: u64) -> String {
 }
 
 /// `line` with its control characters escaped, so one request is one line.
-/// `cost`, in US dollars: cents, or two significant digits below a cent,
-/// so a call's fraction of a cent does not read as nothing.
-fn usd(cost: f64) -> String {
-    if cost >= 0.01 {
-        return format!("${cost:.2}");
+/// What a request's `cost` says it is worth, in the list's currency:
+/// a yuan's two decimals, a cent's, or the currency code and the sum
+/// when the list prices another's.
+fn worth(prices: Option<&PriceTable>, cost: f64) -> String {
+    let currency = prices.map_or("cny", |p| p.currency.as_str());
+    if currency == "usd" {
+        if cost >= 0.01 {
+            return format!("${cost:.2}");
+        }
+        let places = (1.0 - cost.log10().floor()).clamp(2.0, 12.0) as usize;
+        return format!("${cost:.places$}");
+    }
+    if currency != "cny" {
+        return format!("{currency} {cost:.4}");
+    }
+    if cost >= 1.0 {
+        return format!("\u{a5}{cost:.2}");
     }
     let places = (1.0 - cost.log10().floor()).clamp(2.0, 12.0) as usize;
-    format!("${cost:.places$}")
-}
-
-/// Adds what a call to a provider cost to the cost of the request in
-/// `extensions`, as the pricing plugin charges it.
-pub fn charge(extensions: &Extensions, charge: &respan_gateway_plugin_pricing::Charge) {
-    if let Some(Tracked(entry)) = extensions.get::<Tracked>() {
-        *entry.record().cost_usd.get_or_insert(0.0) += charge.usd;
-    }
+    format!("\u{a5}{cost:.places$}")
 }
 
 /// Names the client whose key the request in `extensions` carried, in its
@@ -608,11 +636,14 @@ mod tests {
     use crate::requests::record::Usage;
 
     #[test]
-    fn a_fraction_of_a_cent_keeps_two_digits() {
-        assert_eq!(usd(0.00000255), "$0.0000026");
-        assert_eq!(usd(0.000029), "$0.000029");
-        assert_eq!(usd(0.004), "$0.0040");
-        assert_eq!(usd(1.234), "$1.23");
+    fn a_fraction_of_a_yuan_keeps_two_digits() {
+        assert_eq!(worth(None, 0.00000255), "\u{a5}0.0000026");
+        assert_eq!(worth(None, 0.000029), "\u{a5}0.000029");
+        assert_eq!(worth(None, 0.004), "\u{a5}0.0040");
+        assert_eq!(worth(None, 1.234), "\u{a5}1.23");
+        assert_eq!(worth(Some(&PriceTable::empty("usd")), 0.004), "$0.0040");
+        assert_eq!(worth(Some(&PriceTable::empty("usd")), 1.234), "$1.23");
+        assert_eq!(worth(Some(&PriceTable::empty("eur")), 1.5), "eur 1.5000");
     }
 
     #[test]
@@ -646,7 +677,7 @@ mod tests {
                 cache_write_input_tokens: 0,
                 seconds: None,
             }),
-            cost_usd: None,
+            cost: None,
             steps: Vec::new(),
             error: None,
         };

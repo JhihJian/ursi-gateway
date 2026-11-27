@@ -3,6 +3,7 @@
 //! and end; a plugin ([`Recorder`]) sees its format, model, provider and
 //! usage; [`attribute`] names its client.
 
+mod charger;
 mod count;
 mod edge;
 mod log;
@@ -12,11 +13,13 @@ mod record;
 mod recorder;
 mod statistics;
 
+pub(crate) use charger::Charger;
 pub use edge::track;
-pub use log::{RequestLog, attribute, charge};
+pub use log::{RequestLog, attribute};
 pub use metrics::BUCKET;
 pub use record::{RequestRecord, rfc3339};
 pub use recorder::{Recorder, steps};
+pub(crate) use statistics::epoch_minute;
 
 /// Whether `cx` is a client's request, which the HTTP edge tracked ([`track`]),
 /// not one the gateway handed itself.

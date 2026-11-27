@@ -27,10 +27,10 @@ pub struct RequestRecord {
     pub ttfb_ms: Option<u64>,
     pub stream: bool,
     pub usage: Option<Usage>,
-    /// What it cost in dollars, by the config's `prices`; absent without a
-    /// price for its model.
+    /// What it cost, in the config's price list's currency; absent for a
+    /// model none prices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
+    pub cost: Option<f64>,
     /// The calls to the model the tool loop made for it and the tools it
     /// ran, in order; none without the loop.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -77,7 +77,7 @@ fn status_is(want: &str, r: &RequestRecord) -> bool {
 
 /// The columns of a CSV export.
 pub const CSV_HEADER: &str = "id,started_at,method,path,format,kind,model,provider,client,status,\
-duration_ms,ttfb_ms,stream,input_tokens,output_tokens,cost_usd,error";
+duration_ms,ttfb_ms,stream,input_tokens,output_tokens,cost,error";
 
 /// One record as a CSV row, with [`CSV_HEADER`]'s columns.
 pub fn csv_row(r: &RequestRecord) -> String {
@@ -99,7 +99,7 @@ pub fn csv_row(r: &RequestRecord) -> String {
         r.stream.to_string(),
         n(r.usage.map(|u| u.input_tokens)),
         n(r.usage.map(|u| u.output_tokens)),
-        r.cost_usd.map(|c| c.to_string()).unwrap_or_default(),
+        r.cost.map(|c| c.to_string()).unwrap_or_default(),
         text(r.error.as_deref()),
     ];
     csv_line(&cells)

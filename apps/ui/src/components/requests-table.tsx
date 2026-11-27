@@ -47,7 +47,7 @@ export function RequestsTable({
   // A cost column only where the gateway prices anything.
   // A client column only where client keys are named.
   const named = requests.some((r) => r.client !== undefined);
-  const priced = requests.some((r) => r.cost_usd !== undefined);
+  const priced = requests.some((r) => r.cost !== undefined);
 
   return (
     <Table>
@@ -133,10 +133,10 @@ export function RequestsTable({
                 </TableCell>
                 {priced && (
                   <TableCell className={cn("pr-4 text-right text-xs tabular", hideOnCompact)}>
-                    {r.cost_usd === undefined ? (
+                    {r.cost === undefined ? (
                       <span className="text-muted-foreground">—</span>
                     ) : (
-                      formatCost(r.cost_usd)
+                      formatCost(r.cost)
                     )}
                   </TableCell>
                 )}

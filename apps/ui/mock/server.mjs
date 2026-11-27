@@ -400,7 +400,7 @@ function priced(record, usage) {
   const cached = record.provider === "gemini" ? 0 : Math.floor(usage.input_tokens * 0.4);
   const input = usage.input_tokens - cached;
   const cost = (input * price[0] + cached * price[0] * 0.1 + usage.output_tokens * price[1]) / 1e6;
-  return { usage: cached ? { ...usage, cached_input_tokens: cached } : usage, cost_usd: cost };
+  return { usage: cached ? { ...usage, cached_input_tokens: cached } : usage, cost };
 }
 
 function finish(record, { status, duration, usage = null, error = null, steps }) {
@@ -493,7 +493,7 @@ function totals() {
     in_flight: records.length - done.length,
     input_tokens: done.reduce((n, r) => n + (r.usage?.input_tokens ?? 0), 0),
     output_tokens: done.reduce((n, r) => n + (r.usage?.output_tokens ?? 0), 0),
-    cost_usd: done.reduce((n, r) => n + (r.cost_usd ?? 0), 0),
+    cost: done.reduce((n, r) => n + (r.cost ?? 0), 0),
   };
 }
 
@@ -1412,7 +1412,7 @@ const routesTable = {
       )
       .reverse();
     if (q.get("format") === "csv") {
-      const cols = ["id", "started_at", "method", "path", "format", "kind", "model", "provider", "client", "status", "duration_ms", "input_tokens", "output_tokens", "cost_usd", "error"];
+      const cols = ["id", "started_at", "method", "path", "format", "kind", "model", "provider", "client", "status", "duration_ms", "input_tokens", "output_tokens", "cost", "error"];
       const cell = (v) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : (v ?? ""));
       const line = (r) => cols.map((c) => cell(c.endsWith("_tokens") ? r.usage?.[c] : r[c])).join(",");
       res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="requests.csv"' });

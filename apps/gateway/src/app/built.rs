@@ -295,17 +295,9 @@ fn with_plugins(
     // It answers the request itself: a request the tool loop runs is not
     // sent to a route's other candidates.
     let gateway = gateway.plugin(Dispatch::new(respan_gateway_http_faults::retryable));
-    // Last: a call is priced at the model the plugins before chose.
-    let pricing = respan_gateway_plugin_pricing::Pricing::new(plan.routes.catalog().clone())
-        .provider_names(names)
-        .on_charge(requests::charge)
-        // A live session names its model in its handshake.
-        .model_of(|px| {
-            (px.extensions()
-                .get::<respan_gateway_realtime_ws::SessionModel>())
-            .map(|m| m.0.clone())
-        });
-    let gateway = gateway.plugin(pricing);
+    // Last: a call is charged at the config's price list, at the model
+    // the plugins before chose.
+    let gateway = gateway.plugin(requests::Charger::new(log.prices(), log.clone()));
     (gateway, closer, aggregate_closer)
 }
 

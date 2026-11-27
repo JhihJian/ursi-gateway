@@ -129,7 +129,7 @@ function Usage({ record }: { record: RequestRecord }) {
       {usage.cached_input_tokens !== undefined && (
         <Stat label="Cached input" value={formatCount(usage.cached_input_tokens)} hint="of the input tokens" />
       )}
-      {record.cost_usd !== undefined && <Stat label="Cost" value={formatCost(record.cost_usd)} />}
+      {record.cost !== undefined && <Stat label="Cost" value={formatCost(record.cost)} />}
       {usage.seconds !== undefined && <Stat label="Audio billed" value={`${usage.seconds} s`} />}
       {speed !== null && <Stat label="Output speed" value={`${Math.round(speed)} tok/s`} hint="after first byte" />}
     </div>

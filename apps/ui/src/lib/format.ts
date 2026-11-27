@@ -79,11 +79,18 @@ export function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
 }
 
-/** US dollars: "$0.0042" for small sums, "$12.40" from a dollar up. */
-export function formatCost(usd: number): string {
-  if (usd === 0) return "$0.00";
-  if (usd < 0.0001) return "<$0.0001";
-  return `$${usd < 1 ? usd.toFixed(4) : usd.toFixed(2)}`;
+/** A cost in the price list's currency: "$0.0042" in dollars, "¥0.35" in
+ * yuan, "0.35 eur" in any other; four decimals below a unit, two above. */
+export function formatCost(cost: number, currency = "cny"): string {
+  if (currency === "usd") {
+    if (cost === 0) return "$0.00";
+    if (cost < 0.0001) return "<$0.0001";
+    return `$${cost < 1 ? cost.toFixed(4) : cost.toFixed(2)}`;
+  }
+  if (currency !== "cny") return `${cost.toFixed(4)} ${currency}`;
+  if (cost === 0) return "\u{a5}0.00";
+  if (cost < 0.0001) return `<\u{a5}0.0001`;
+  return `\u{a5}${cost < 1 ? cost.toFixed(4) : cost.toFixed(2)}`;
 }
 
 /**
@@ -91,10 +98,7 @@ export function formatCost(usd: number): string {
  * decimals below a tenth, two above a yuan.
  */
 export function formatEstimated(cost: number, currency: string): string {
-  if (currency !== "cny") return `${cost.toFixed(4)} ${currency}`;
-  if (cost === 0) return "¥0.00";
-  if (cost < 0.01) return `<¥0.01`;
-  return `¥${cost < 1 ? cost.toFixed(4) : cost.toFixed(2)}`;
+  return formatCost(cost, currency);
 }
 
 /**

@@ -34,15 +34,18 @@ const overview = (cost?: number) => ({
   auth_required: false,
   config_source: "file",
   config_path: null,
-  totals: { requests: 2, errors: 0, in_flight: 0, input_tokens: 1, output_tokens: 1, cost_usd: cost },
+  totals: { requests: 2, errors: 0, in_flight: 0, input_tokens: 1, output_tokens: 1, cost },
 });
 
 describe("formatCost", () => {
-  it("shows small sums to four places and larger ones to cents", () => {
-    expect(formatCost(0)).toBe("$0.00");
-    expect(formatCost(0.00004)).toBe("<$0.0001");
-    expect(formatCost(0.0042)).toBe("$0.0042");
-    expect(formatCost(12.4)).toBe("$12.40");
+  it("shows small sums to four places and larger ones to cents, in the list's currency", () => {
+    expect(formatCost(0)).toBe("\u{a5}0.00");
+    expect(formatCost(0.0042)).toBe("\u{a5}0.0042");
+    expect(formatCost(12.4)).toBe("\u{a5}12.40");
+    expect(formatCost(0, "usd")).toBe("$0.00");
+    expect(formatCost(0.00004, "usd")).toBe("<$0.0001");
+    expect(formatCost(12.4, "usd")).toBe("$12.40");
+    expect(formatCost(1.5, "eur")).toBe("1.5000 eur");
   });
 });
 
@@ -51,11 +54,11 @@ describe("cost", () => {
     serve({
       "GET /ui/api/overview": () => json(overview()),
       "GET /ui/api/requests": () =>
-        json({ requests: [record({ id: "r_1", cost_usd: 0.0042 }), record({ id: "r_2", model: "llama" })] }),
+        json({ requests: [record({ id: "r_1", cost: 0.0042 }), record({ id: "r_2", model: "llama" })] }),
     });
     renderApp(<RequestsPage />);
     expect(await screen.findByRole("columnheader", { name: "Cost" })).toBeInTheDocument();
-    expect(screen.getByText("$0.0042")).toBeInTheDocument();
+    expect(screen.getByText("\u{a5}0.0042")).toBeInTheDocument();
   });
 
   it("has no Cost column when nothing is priced", async () => {
@@ -70,7 +73,7 @@ describe("cost", () => {
   it("shows a Cost stat on the overview when the gateway prices requests", async () => {
     serve({ ...quiet, "GET /ui/api/overview": () => json(overview(12.4)) });
     renderApp(<OverviewPage />);
-    expect(await screen.findByText("$12.40")).toBeInTheDocument();
+    expect(await screen.findByText("\u{a5}12.40")).toBeInTheDocument();
     expect(screen.getByText("Cost")).toBeInTheDocument();
   });
 

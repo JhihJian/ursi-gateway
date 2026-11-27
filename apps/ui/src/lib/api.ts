@@ -19,8 +19,8 @@ export interface Totals {
   in_flight: number;
   input_tokens: number;
   output_tokens: number;
-  /** Total cost in US dollars; present when `prices:` is configured. */
-  cost_usd?: number;
+  /** Total cost, in the price list's currency; present when it prices a model. */
+  cost?: number;
 }
 
 export interface Overview {
@@ -357,8 +357,8 @@ export interface RequestRecord {
   ttfb_ms: number | null;
   stream: boolean;
   usage: Usage | null;
-  /** What it cost in US dollars; absent when the model is unpriced. */
-  cost_usd?: number;
+  /** What it cost, in the price list's currency; absent when none prices it. */
+  cost?: number;
   /** The tool loop's steps, in order; absent without the loop. */
   steps?: ToolLoopStep[];
   error: string | null;

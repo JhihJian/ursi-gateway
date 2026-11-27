@@ -498,15 +498,17 @@ struct Series {
 /// a day or less is a point per minute; a longer one, up to the month
 /// the ledger keeps, is a point per hour (`bucket_minutes` says which).
 /// Points sit on wall-clock buckets like the providers' series; a bucket
-/// without a finished request is `null`. `cost_estimated` is the internal
-/// price list's worth of a bucket's tokens, in `currency`, and `None` for
-/// a model none prices; the config-priced `cost_usd` of a request is a
+/// without a finished request is `null`. `cost_estimated` is the price
+/// list's worth of a bucket's tokens, in `currency`, and `None` for a
+/// model it prices not; the price a request itself was charged at is a
 /// different number, and stays in the log. A row per provider × model
 /// the window knows sits in `models`, busiest last; a request with no
 /// provider or model counts in the whole but has no row.
 async fn statistics(State(admin): State<Arc<Admin>>, Query(q): Query<Series>) -> Json<Value> {
     let minutes = q.minutes.unwrap_or(1440).clamp(1, 30 * 24 * 60) as u32;
-    Json(serde_json::to_value(admin.process.log.statistics().report(minutes)).unwrap_or_default())
+    let prices = admin.process.log.prices();
+    Json(serde_json::to_value(admin.process.log.statistics().report(minutes, prices.as_deref()))
+        .unwrap_or_default())
 }
 
 /// `GET /ui/api/mcp/{name}/tools[?refresh=true]`: the tools server `name`
