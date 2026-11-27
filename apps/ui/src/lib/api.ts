@@ -345,6 +345,8 @@ export interface RequestRecord {
   started_at: string;
   method: string;
   path: string;
+  /** The request's headers, each secret's value redacted to `…`; absent for a request the edge didn't track. */
+  headers?: [string, string][];
   format: string | null;
   kind: Kind | null;
   model: string | null;

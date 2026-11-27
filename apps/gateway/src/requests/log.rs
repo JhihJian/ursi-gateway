@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use super::KEPT;
 use super::metrics::{self, Metrics, Sample};
 use super::pricing::{self, PriceTable};
-use super::record::{RequestRecord, clip, rfc3339};
+use super::record::{REDACTED, RequestRecord, clip, is_secret, rfc3339};
 use super::statistics::{self, Statistics};
 use crate::config::Config;
 use crate::history::Filter;
@@ -309,11 +309,23 @@ impl RequestLog {
                 .find(|(name, _)| name == "model")
                 .map(|(_, model)| clip(&model))
         });
+        let headers: Vec<(String, String)> = (req.headers().iter())
+            .map(|(name, value)| {
+                let name = name.as_str().to_owned();
+                let value = if is_secret(&name) {
+                    REDACTED.to_owned()
+                } else {
+                    value.to_str().map(str::to_owned).unwrap_or_default()
+                };
+                (name, value)
+            })
+            .collect();
         let record = RequestRecord {
             id: format!("r_{id:06}"),
             started_at: rfc3339(SystemTime::now()),
             method: req.method().to_string(),
             path: clip(req.uri().path()),
+            headers: Some(headers),
             format: None,
             kind: None,
             model: query_model,
@@ -633,9 +645,28 @@ pub fn attribute(extensions: &Extensions, client: &str) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::requests::record::Usage;
+
+    #[test]
+    fn a_kept_headers_redact_secrets_and_keep_the_rest() {
+        let log = RequestLog::new(&Config::default());
+        let req = Request::builder()
+            .header("authorization", "Bearer sk-secret")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let entry = log.start(&req);
+        assert_eq!(
+            entry.snapshot().headers,
+            Some(vec![
+                ("authorization".to_owned(), "…".to_owned()),
+                ("content-type".to_owned(), "application/json".to_owned())
+            ])
+        );
+    }
 
     #[test]
     fn a_fraction_of_a_yuan_keeps_two_digits() {
@@ -663,6 +694,10 @@ mod tests {
             started_at: String::new(),
             method: "POST".into(),
             path: "/v1/chat/completions".into(),
+            headers: Some(vec![
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("authorization".to_owned(), "…".to_owned()),
+            ]),
             format: Some("openai-chat".into()),
             kind: Some("chat".into()),
             model: Some("gpt-4o-mini".into()),

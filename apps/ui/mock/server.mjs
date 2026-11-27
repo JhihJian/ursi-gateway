@@ -365,6 +365,12 @@ function begin({ path, format, kind, model, provider, stream, at = new Date() })
     started_at: at.toISOString(),
     method: "POST",
     path,
+    headers: [
+      ["host", "gateway.local:8080"],
+      ["content-type", "application/json"],
+      ["authorization", "…"],
+      ["user-agent", pick(["opencode/1.2", "claude-cli/2.0.1", "codex/0.30", "python-httpx/0.28"])],
+    ],
     format,
     kind,
     model,

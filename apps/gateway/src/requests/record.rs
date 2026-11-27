@@ -8,6 +8,21 @@ use serde::{Deserialize, Serialize};
 /// The most characters of a client's path or model kept.
 pub(super) const KEPT_CHARS: usize = 200;
 
+/// What a redacted header's value shows as, the config view's placeholder.
+pub(crate) const REDACTED: &str = "…";
+
+/// Whether a header's value could hold a secret a record must not show.
+pub(crate) fn is_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "authorization"
+        || name == "proxy-authorization"
+        || name == "x-api-key"
+        || name == "x-goog-api-key"
+        || name.ends_with("-token")
+        || name == "cookie"
+        || name == "set-cookie"
+}
+
 /// One request, as the admin API returns it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestRecord {
@@ -15,6 +30,10 @@ pub struct RequestRecord {
     pub started_at: String,
     pub method: String,
     pub path: String,
+    /// The request's headers, each secret's value redacted; absent for a
+    /// request the HTTP edge didn't track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<(String, String)>>,
     pub format: Option<String>,
     pub kind: Option<String>,
     pub model: Option<String>,
@@ -112,6 +131,18 @@ mod tests {
         assert_eq!(at(0, 0), "1970-01-01T00:00:00.000Z");
         assert_eq!(at(1_791_633_600, 7), "2026-10-10T12:00:00.007Z");
         assert_eq!(at(951_782_400, 999), "2000-02-29T00:00:00.999Z");
+    }
+
+    #[test]
+    fn secret_headers_are_named() {
+        assert!(is_secret("Authorization"));
+        assert!(is_secret("x-api-key"));
+        assert!(is_secret("X-Goog-Api-Key"));
+        assert!(is_secret("proxy-authorization"));
+        assert!(is_secret("access-token"));
+        assert!(is_secret("cookie"));
+        assert!(!is_secret("content-type"));
+        assert!(!is_secret("anthropic-version"));
     }
 
     #[test]

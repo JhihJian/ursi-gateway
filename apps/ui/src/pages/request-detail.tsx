@@ -47,6 +47,25 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** The request's headers, each secret's value already redacted to `…` by the gateway. */
+function Headers({ headers }: { headers: [string, string][] }) {
+  return (
+    <dl className="overflow-hidden rounded-lg border bg-muted/30">
+      {headers.map(([name, value]) => (
+        <div
+          key={name}
+          className="grid grid-cols-[minmax(6rem,auto)_1fr] items-baseline gap-3 border-b px-3 py-1.5 text-[12.5px] last:border-b-0"
+        >
+          <dt className="font-mono text-muted-foreground">{name}</dt>
+          <dd className="min-w-0 truncate font-mono" title={value}>
+            {value || <span className="text-muted-foreground">—</span>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function Field({ label, children, mono }: { label: string; children: ReactNode; mono?: boolean }) {
   return (
     <div className="grid grid-cols-[7rem_1fr] items-baseline gap-3 py-1.5 text-sm">
@@ -182,6 +201,11 @@ function Detail({ record }: { record: RequestRecord }) {
           <Field label="Streaming">{record.stream ? "Yes" : "No"}</Field>
         </dl>
       </Section>
+      {record.headers && record.headers.length > 0 && (
+        <Section title="Headers">
+          <Headers headers={record.headers} />
+        </Section>
+      )}
       <details className="group grid grid-cols-[minmax(0,1fr)] gap-2">
         <summary className="w-fit cursor-pointer rounded text-xs font-medium tracking-wide text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
           Raw record

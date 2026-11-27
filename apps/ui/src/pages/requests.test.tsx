@@ -1,8 +1,10 @@
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { Route, Routes } from "react-router";
 import type { RequestRecord } from "@/lib/api";
 import { json, renderApp, serve } from "@/test/render";
 import { RequestsPage } from "./requests";
+import { RequestDetailSheet } from "./request-detail";
 
 const record: RequestRecord = {
   id: "r_1",
@@ -50,5 +52,47 @@ describe("RequestsPage clients", () => {
     expect(await screen.findByText("model-a")).toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Client" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Client")).not.toBeInTheDocument();
+  });
+});
+
+describe("RequestDetailSheet headers", () => {
+  const renderDetail = () =>
+    renderApp(
+      <Routes>
+        <Route path="/requests/:id" element={<RequestDetailSheet />} />
+      </Routes>,
+      "/requests/r_1",
+    );
+
+  it("shows the request's headers as recorded", async () => {
+    serve({
+      "GET /ui/api/requests": () => json({ requests: [] }),
+      "GET /ui/api/requests/r_1": () =>
+        json({
+          ...record,
+          headers: [
+            ["content-type", "application/json"],
+            ["authorization", "…"],
+            ["user-agent", "opencode/1.2"],
+          ],
+        }),
+    });
+    renderDetail();
+    expect(await screen.findByText("Headers")).toBeInTheDocument();
+    expect(screen.getByText("content-type")).toBeInTheDocument();
+    expect(screen.getByText("application/json")).toBeInTheDocument();
+    // The redacted value shows as the gateway recorded it.
+    expect(screen.getByText("…")).toBeInTheDocument();
+    expect(screen.getByText("user-agent")).toBeInTheDocument();
+  });
+
+  it("leaves the section out without headers", async () => {
+    serve({
+      "GET /ui/api/requests": () => json({ requests: [] }),
+      "GET /ui/api/requests/r_1": () => json(record),
+    });
+    renderDetail();
+    expect(await screen.findByText("Timing")).toBeInTheDocument();
+    expect(screen.queryByText("Headers")).not.toBeInTheDocument();
   });
 });

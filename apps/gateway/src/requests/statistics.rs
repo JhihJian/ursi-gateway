@@ -553,6 +553,7 @@ mod tests {
             started_at: String::new(),
             method: String::new(),
             path: String::new(),
+            headers: None,
             format: None,
             kind: None,
             model: model.map(str::to_owned),
