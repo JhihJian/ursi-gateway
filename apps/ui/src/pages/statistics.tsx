@@ -1,5 +1,12 @@
-import { useState, type ReactNode } from "react";
-import { Activity, ArrowDownToLine, ArrowUpFromLine, CircleDollarSign } from "lucide-react";
+import { Fragment, useState, type ReactNode } from "react";
+import {
+  Activity,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  ChevronDown,
+  ChevronRight,
+  CircleDollarSign,
+} from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -184,6 +191,33 @@ type Focus =
 /** The page opens showing every provider together. */
 const FOCUS_ALL: Focus = { kind: "all" };
 
+/** The rows a focus speaks of: everything, a provider's, or one model's. */
+function rowsOf(focus: Focus, models: ModelUsageSeries[]): ModelUsageSeries[] {
+  if (focus.kind === "model") return models.filter((m) => keyOf(m) === focus.key);
+  if (focus.kind === "provider") return models.filter((m) => m.provider === focus.provider);
+  return models;
+}
+
+/** The window's sum of a field over some rows. */
+const sumOf = (rows: ModelUsageSeries[], field: "requests" | "input_tokens" | "output_tokens") =>
+  rows.reduce((n, row) => n + row[field], 0);
+
+/** The window's priced sum over some rows; unpriced rows add nothing. */
+const sumEstimated = (rows: ModelUsageSeries[]) =>
+  rows.reduce((n, row) => n + (row.cost_estimated ?? 0), 0);
+
+/** A scope's sums, as the four cards read them. */
+function scopeTotals(focus: Focus, models: ModelUsageSeries[]) {
+  const rows = rowsOf(focus, models);
+  return {
+    rows,
+    requests: sumOf(rows, "requests"),
+    input: sumOf(rows, "input_tokens"),
+    output: sumOf(rows, "output_tokens"),
+    estimated: sumEstimated(rows),
+  };
+}
+
 /** The bucket-wise sum of some series; a bucket none of them holds is a gap. */
 function summed(series: (UsagePoint | null)[][]): (UsagePoint | null)[] {
   const count = Math.max(0, ...series.map((points) => points.length));
@@ -291,6 +325,77 @@ function SeriesChart({
   );
 }
 
+/** A table's group-of-models row: the scope's sums, expandable. */
+function TreeRow({
+  label,
+  rows,
+  open,
+  onToggle,
+  onPick,
+  currency,
+  picked,
+}: {
+  label: string;
+  rows: ModelUsageSeries[];
+  open: boolean;
+  onToggle: () => void;
+  onPick: () => void;
+  currency: string;
+  picked: boolean;
+}) {
+  return (
+    <TableRow
+      className={cn("cursor-pointer", picked && "bg-muted/50")}
+      onClick={onPick}
+    >
+      <TableCell>
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label={open ? `Hide ${label}'s models` : `Show ${label}'s models`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle();
+            }}
+          >
+            {open ? (
+              <ChevronDown className="size-3.5 text-muted-foreground" />
+            ) : (
+              <ChevronRight className="size-3.5 text-muted-foreground" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="hover:underline"
+            title={`Chart ${label} as a whole`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPick();
+            }}
+          >
+            {label}
+          </button>
+        </span>
+      </TableCell>
+      <TableCell colSpan={5} />
+      <UsageCells point={pointOf(rows)} currency={currency} />
+    </TableRow>
+  );
+}
+
+/** The sum of some rows, as a point. */
+function pointOf(rows: ModelUsageSeries[]): UsagePoint {
+  return {
+    requests: sumOf(rows, "requests"),
+    errors: rows.reduce((n, row) => n + row.errors, 0),
+    input_tokens: sumOf(rows, "input_tokens"),
+    output_tokens: sumOf(rows, "output_tokens"),
+    cached_input_tokens: rows.reduce((n, row) => n + row.cached_input_tokens, 0),
+    cache_write_input_tokens: rows.reduce((n, row) => n + row.cache_write_input_tokens, 0),
+    cost_estimated: sumEstimated(rows) || null,
+  };
+}
+
 /** The window's sums of one scope, as a table row's numbers. */
 function UsageCells({ point, currency }: { point: UsagePoint; currency: string }) {
   return (
@@ -319,6 +424,8 @@ export function StatisticsPage() {
   const [minutes, setMinutes] = useState<number>(DEFAULT_MINUTES);
   const [active, setActive] = useState<number | null>(null);
   const [focus, setFocus] = useState<Focus>(FOCUS_ALL);
+  // Which providers have their models unfolded in the table.
+  const [openProviders, setOpenProviders] = useState<string[]>([]);
   const { data, isPending, isError, error } = useStatistics(minutes);
 
   const points = data?.points ?? [];
@@ -348,6 +455,7 @@ export function StatisticsPage() {
     }
     return { label: "All providers", points: summed(models.map((m) => m.points)) };
   };
+  const totals = scopeTotals(focus, models);
   const scope = scopeOf(focus);
   const scopeColor =
     focus.kind === "model"
@@ -361,6 +469,10 @@ export function StatisticsPage() {
     setFocus(next);
     setActive(null);
   };
+  const toggleProvider = (provider: string) =>
+    setOpenProviders((open) =>
+      open.includes(provider) ? open.filter((p) => p !== provider) : [...open, provider],
+    );
 
   return (
     <div className="grid gap-4">
@@ -413,31 +525,25 @@ export function StatisticsPage() {
         <StatCard
           label="Requests, window"
           icon={Activity}
-          value={data && formatCount(models.reduce((n, m) => n + m.requests, 0))}
+          value={data && formatCount(totals.requests)}
           hint={data && `${formatCount(data.total.requests)} since start`}
         />
         <StatCard
           label="Tokens in, window"
           icon={ArrowDownToLine}
-          value={data && formatCount(models.reduce((n, m) => n + m.input_tokens, 0))}
+          value={data && formatCount(totals.input)}
           hint={data && `${formatCount(data.total.input_tokens)} since start`}
         />
         <StatCard
           label="Tokens out, window"
           icon={ArrowUpFromLine}
-          value={data && formatCount(models.reduce((n, m) => n + m.output_tokens, 0))}
+          value={data && formatCount(totals.output)}
           hint={data && `${formatCount(data.total.output_tokens)} since start`}
         />
         <StatCard
           label="Estimated, window"
           icon={CircleDollarSign}
-          value={
-            data &&
-            formatEstimated(
-              models.reduce((n, m) => n + (m.cost_estimated ?? 0), 0),
-              data.currency,
-            )
-          }
+          value={data && formatEstimated(totals.estimated, data.currency)}
           hint={
             data &&
             (data.total.cost_estimated === null
@@ -562,34 +668,50 @@ export function StatisticsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {[...models].reverse().map((series) => {
-                const picked = focus.kind === "model" && focus.key === keyOf(series);
-                return (
-                <TableRow
-                  key={keyOf(series)}
-                  className={cn("cursor-pointer", picked && "bg-muted/50")}
-                  onClick={() =>
-                    pick(picked ? FOCUS_ALL : { kind: "model", key: keyOf(series) })
-                  }
-                >
-                  <TableCell>
-                    <button
-                      type="button"
-                      className="hover:underline"
-                      title={`Chart ${series.provider} as a whole`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        pick({ kind: "provider", provider: series.provider });
-                      }}
-                    >
-                      {series.provider}
-                    </button>
-                  </TableCell>
-                  <TableCell className="font-medium">{series.model}</TableCell>
-                  <UsageCells point={series} currency={data?.currency ?? "cny"} />
-                </TableRow>
-                );
-              })}
+              {providers
+                .map((provider) => ({
+                  provider,
+                  rows: [...models.filter((m) => m.provider === provider)].reverse(),
+                }))
+                .map(({ provider, rows }) => {
+                  const open = openProviders.includes(provider);
+                  const providerPicked =
+                    focus.kind === "provider" && focus.provider === provider;
+                  return (
+                    <Fragment key={provider}>
+                      <TreeRow
+                        label={provider}
+                        rows={rows}
+                        open={open}
+                        onToggle={() => toggleProvider(provider)}
+                        onPick={() => {
+                          // Naming a provider charts it and unfolds its models.
+                          if (!open) toggleProvider(provider);
+                          pick(providerPicked ? FOCUS_ALL : { kind: "provider", provider });
+                        }}
+                        currency={data?.currency ?? "cny"}
+                        picked={providerPicked}
+                      />
+                      {open &&
+                        rows.map((series) => {
+                          const picked = focus.kind === "model" && focus.key === keyOf(series);
+                          return (
+                            <TableRow
+                              key={keyOf(series)}
+                              className={cn("cursor-pointer", picked && "bg-muted/50")}
+                              onClick={() =>
+                                pick(picked ? FOCUS_ALL : { kind: "model", key: keyOf(series) })
+                              }
+                            >
+                              <TableCell />
+                              <TableCell className="pl-6 font-medium">{series.model}</TableCell>
+                              <UsageCells point={series} currency={data?.currency ?? "cny"} />
+                            </TableRow>
+                          );
+                        })}
+                    </Fragment>
+                  );
+                })}
               {models.length === 0 && !isError && (
                 <TableRow>
                   <TableCell colSpan={7} className="text-muted-foreground">

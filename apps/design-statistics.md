@@ -67,11 +67,11 @@ Overview 与 Providers 页回答的是「现在快不快」，回答不了「一
 
 ## UI（/statistics，monitor 组）
 
-- 顶部四个汇总卡：窗口内 requests/tokens in/tokens out/估算价值，副行给 since start 数字。
+- 顶部四个汇总卡跟随图表范围：聚合视图显示全部，展开某 provider 或 model 后显示该范围的窗口数字，副行始终给 since start 数字。
 - 中部一张曲线图（输入实线、输出同色淡化），默认画所有 provider 的聚合曲线，30s 轮询；悬浮显示桶读数（时钟 + 多久之前）。
 - 范围切换：点击底部表格的 model 行、provider 名，或顶部 scope chips（All / 各 provider / 各 model）展开对应曲线；再点一次或点 All 回到聚合视图。表格中选中的 model 行高亮。
 - 时间范围档位 30m/1h/6h/24h/7d/30d；超过一天的窗口按小时桶画，超过 400 点时等距抽稀线条，悬浮读数按 `bucket_minutes` 映射回真实桶。
-- 底部表格：窗口汇总按 provider × model（busiest last），未定价模型显示破折号，脚注说明价值是内置表的估算、与请求里配置定价的 `cost_usd` 不是一回事。
+- 底部表格按 provider 分组的树形结构：provider 行显示该厂商窗口汇总，chevron 展开其模型行（默认折叠，只展开有请求的厂商，模型没有请求就不成行）；点 provider 名或模型行同步切换上方图表。未定价模型显示破折号，脚注说明价值是内置表的估算、与请求里配置定价的 `cost_usd` 不是一回事。
 
 ## 已知限制
 

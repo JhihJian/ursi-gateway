@@ -383,11 +383,17 @@ describe("StatisticsPage", () => {
     // Scope chips: the aggregate, each provider, each model.
     expect(screen.getByRole("button", { name: "deepseek/deepseek-reasoner" })).toBeInTheDocument();
     expect(screen.getByText("openai/gpt-4o-mini")).toBeInTheDocument();
-    // Both rows, busiest last, with the worth of the priced model and a dash for the unpriced one.
-    expect(screen.getAllByText("openai").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("gpt-4o-mini").length).toBeGreaterThan(0);
+    // The table is a provider tree: group rows first, models hidden until unfolded.
+    expect(screen.getByTitle("Chart deepseek as a whole")).toBeInTheDocument();
+    expect(screen.getByTitle("Chart openai as a whole")).toBeInTheDocument();
+    expect(screen.queryByText("gpt-4o-mini")).not.toBeInTheDocument();
     expect(screen.getAllByText("¥0.4166").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+    // Cards open on the aggregate: 4 requests across both models.
+    expect(screen.getByText("Requests, window")).toBeInTheDocument();
+    expect(screen.getByText("4")).toBeInTheDocument();
+    // Unfolding a provider reveals its models' rows.
+    await userEvent.click(screen.getByTitle("Chart deepseek as a whole"));
+    expect(screen.getByText("deepseek-reasoner")).toBeInTheDocument();
   });
 
   it("expands a model when its row is clicked, a provider by its name, All to fold back", async () => {
@@ -395,6 +401,7 @@ describe("StatisticsPage", () => {
     renderPage(<StatisticsPage />);
     expect(await screen.findByText("All providers")).toBeInTheDocument();
     // Clicking a model's row expands its own curve.
+    await userEvent.click(screen.getByTitle("Chart openai as a whole"));
     await userEvent.click(screen.getByText("gpt-4o-mini"));
     expect(screen.queryByText("All providers")).not.toBeInTheDocument();
     expect(screen.getByTitle("openai/gpt-4o-mini")).toBeInTheDocument(); // chart title
@@ -405,6 +412,10 @@ describe("StatisticsPage", () => {
     // All folds back to the aggregate.
     await userEvent.click(screen.getByRole("button", { name: "All" }));
     expect(screen.getByText("All providers")).toBeInTheDocument();
+    // The cards follow the scope: the openai model alone served 1 request.
+    await userEvent.click(screen.getByTitle("Chart openai as a whole"));
+    await userEvent.click(screen.getByText("gpt-4o-mini"));
+    expect(screen.getAllByText("1").length).toBeGreaterThan(0);
   });
 
   it("switches windows and asks again with the new minutes", async () => {
