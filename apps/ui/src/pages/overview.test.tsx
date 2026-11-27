@@ -184,7 +184,7 @@ describe("RespanStatus", () => {
 
   it("says how many spans were sent", () => {
     render(<RespanStatus health={ok} />);
-    expect(screen.getByText(/1,234 spans sent · last just now/)).toBeInTheDocument();
+    expect(screen.getByText(/1.2K spans sent · last just now/)).toBeInTheDocument();
   });
 
   it("says why traces are not reaching Respan", () => {

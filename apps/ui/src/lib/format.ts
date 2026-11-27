@@ -3,9 +3,9 @@ import type { Price } from "@/lib/api";
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const whole = new Intl.NumberFormat("en");
 
-/** 1234 → "1,234"; 1234567 → "1.2M". */
+/** 999 → "999"; 1234 → "1.2K"; 1234567 → "1.2M". */
 export function formatCount(n: number): string {
-  return Math.abs(n) < 100_000 ? whole.format(n) : compact.format(n);
+  return Math.abs(n) < 1000 ? whole.format(n) : compact.format(n);
 }
 
 export function formatPercent(ratio: number): string {

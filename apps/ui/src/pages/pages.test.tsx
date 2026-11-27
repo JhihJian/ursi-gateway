@@ -115,7 +115,7 @@ describe("ProvidersPage", () => {
     expect(screen.getByText("41.2 tok/s")).toBeInTheDocument();
     expect(screen.getByText("0.63×")).toBeInTheDocument();
     expect(screen.getByText("65%")).toBeInTheDocument();
-    expect(screen.getByText("3,200")).toBeInTheDocument();
+    expect(screen.getByText("3.2K")).toBeInTheDocument();
     // The window's footnote says what it covers and how much it sampled.
     expect(screen.getByText(/Last 5 minutes · 40 requests, 2 of them calling more than one provider/)).toBeInTheDocument();
     expect(screen.getByText(/Last 5 minutes · 0 requests/)).toBeInTheDocument();
