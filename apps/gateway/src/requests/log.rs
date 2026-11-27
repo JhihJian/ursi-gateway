@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 use super::KEPT;
 use super::metrics::{self, Metrics, Sample};
 use super::record::{RequestRecord, clip, rfc3339};
+use super::statistics::{self, Statistics};
 use crate::config::Config;
 use crate::history::Filter;
 use crate::logging::{Level, LogFormat, escape_controls, paint};
@@ -130,12 +131,16 @@ struct Kept {
     providers: HashMap<String, ProviderStats>,
 }
 
+/// The request log: the kept requests, their totals, and the line each
+/// prints.
 #[derive(Debug)]
 pub struct RequestLog {
     next_id: AtomicU64,
     /// When it began keeping requests: how far back its numbers reach.
     started: Instant,
     kept: Mutex<Kept>,
+    /// What the requests moved: usage per provider × model, worth and all.
+    usage: Statistics,
     events: broadcast::Sender<Arc<str>>,
 }
 
@@ -153,6 +158,7 @@ impl RequestLog {
                 totals: Totals::default(),
                 providers: HashMap::new(),
             }),
+            usage: Statistics::new(),
             events: broadcast::channel(256).0,
         });
         log.configure(config);
@@ -209,6 +215,12 @@ impl RequestLog {
             .get(provider)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The request's usage: every provider × model's tokens, a minute of
+    /// wall-clock time at a time, and their worth as the price list says.
+    pub fn statistics(&self) -> &Statistics {
+        &self.usage
     }
 
     /// What each provider's kept requests say over the last
@@ -327,6 +339,9 @@ impl RequestLog {
             record.clone()
         };
         let failed = record.error.is_some() || record.status.is_some_and(|s| s >= 400);
+        // What it moved, in the minute it finished: wall-clock minutes, so
+        // curves sit with the providers' series.
+        let when = statistics::epoch_minute();
         let format = {
             let mut kept = self.kept();
             let totals = &mut kept.totals;
@@ -347,6 +362,7 @@ impl RequestLog {
             }
             kept.format
         };
+        self.usage.note(when, &record, failed);
         self.publish(entry);
         if format != LogFormat::Off {
             self.print(format, &record);
@@ -627,6 +643,7 @@ mod tests {
                 input_tokens: 12,
                 output_tokens: 40,
                 cached_input_tokens: 0,
+                cache_write_input_tokens: 0,
                 seconds: None,
             }),
             cost_usd: None,

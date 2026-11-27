@@ -9,6 +9,7 @@ import type { Provider, ProviderModels, RequestRecord } from "@/lib/api";
 import { ProvidersPage } from "./providers";
 import { RequestsPage } from "./requests";
 import { RoutesPage } from "./routes";
+import { StatisticsPage } from "./statistics";
 
 function serve(routes: Record<string, unknown>) {
   const calls: { key: string; init: RequestInit }[] = [];
@@ -327,5 +328,96 @@ describe("RequestsPage filters", () => {
     await userEvent.click(screen.getByRole("combobox", { name: "Model" }));
     await userEvent.click(screen.getByRole("option", { name: "All models" }));
     expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
+  });
+});
+
+describe("StatisticsPage", () => {
+  /** A report the page can draw, with one priced and one unpriced model. */
+  function report(minutes: number) {
+    const point = (requests: number, cached = 0, cost: number | null = null) => ({
+      requests,
+      errors: 0,
+      input_tokens: requests * 1200,
+      output_tokens: requests * 90,
+      cached_input_tokens: cached,
+      cache_write_input_tokens: 0,
+      cost_estimated: cost,
+    });
+    const now = Date.now();
+    const from = now - (now % 60_000) - (minutes - 1) * 60_000;
+    const points = Array.from({ length: minutes }, (_, i) =>
+      i === minutes - 2 ? point(2, 400, 0.0116) : i === minutes - 1 ? point(1, 0, 0.405) : null,
+    );
+    const total = { requests: 41, errors: 1, input_tokens: 98_000, output_tokens: 12_000, cached_input_tokens: 6_000, cache_write_input_tokens: 0, cost_estimated: 12.34 };
+    return {
+      minutes,
+      bucket_seconds: 60,
+      from: new Date(from).toISOString(),
+      seconds: minutes * 60,
+      currency: "cny",
+      total,
+      points,
+      models: [
+        {
+          provider: "deepseek",
+          model: "deepseek-reasoner",
+          ...point(3, 400, 0.4166),
+          points: points.slice(-3).map((p, i) => (i === 2 ? point(2, 400, 0.0116) : p)),
+        },
+        {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          ...point(1),
+          points: Array.from({ length: minutes }, (_, i) => (i === minutes - 1 ? point(1) : null)),
+        },
+      ],
+    };
+  }
+
+  it("sums the window, draws both models and estimates the worth", async () => {
+    const calls = serveApi({ "GET /ui/api/statistics": () => json(report(360)) });
+    renderPage(<StatisticsPage />);
+    expect((await screen.findAllByText("deepseek/deepseek-reasoner")).length).toBeGreaterThan(1);
+    expect(screen.getAllByText("openai/gpt-4o-mini").length).toBeGreaterThan(1);
+    // Both rows, busiest last, with the worth of the priced model and a dash for the unpriced one.
+    expect(screen.getByText("openai")).toBeInTheDocument();
+    expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
+    expect(screen.getAllByText("¥0.4166").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+    // The page asked for the window it opens at.
+    expect(calls.some((c) => c.key === "GET /ui/api/statistics")).toBe(true);
+  });
+
+  it("switches windows and asks again with the new minutes", async () => {
+    const calls = serveApi({
+      "GET /ui/api/statistics": ({ path }) =>
+        json(report(Number(new URL(path, "http://x").searchParams.get("minutes")))),
+    });
+    renderPage(<StatisticsPage />);
+    expect(await screen.findByText(/last 360 minutes/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "24h" }));
+    await vi.waitFor(() =>
+      expect(calls.filter((c) => c.key === "GET /ui/api/statistics").length).toBeGreaterThan(1),
+    );
+    expect(screen.getByText(/last 1440 minutes/i)).toBeInTheDocument();
+  });
+
+  it("says there is nothing to plot when no model moved anything", async () => {
+    serveApi({
+      "GET /ui/api/statistics": () =>
+        json({
+          ...report(30),
+          models: [],
+          points: Array(30).fill(null),
+        }),
+    });
+    renderPage(<StatisticsPage />);
+    expect(await screen.findByText(/No model served anything in this window/)).toBeInTheDocument();
+  });
+
+  it("shows an error, not an empty page, when loading fails", async () => {
+    serve({});
+    renderPage(<StatisticsPage />);
+    expect(await screen.findByText("Couldn't load the statistics")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,6 @@
 import {
   Activity,
+  ChartLine,
   FileCode,
   Blocks,
   Boxes,
@@ -20,6 +21,7 @@ export interface NavItem {
 export const monitor: NavItem[] = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/requests", label: "Requests", icon: Activity },
+  { to: "/statistics", label: "Statistics", icon: ChartLine },
 ];
 
 export const build: NavItem[] = [

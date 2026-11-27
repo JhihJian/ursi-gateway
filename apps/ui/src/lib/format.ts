@@ -87,6 +87,17 @@ export function formatCost(usd: number): string {
 }
 
 /**
+ * An estimate in the price list's own currency: "¥0.35" in yuan, four
+ * decimals below a tenth, two above a yuan.
+ */
+export function formatEstimated(cost: number, currency: string): string {
+  if (currency !== "cny") return `${cost.toFixed(4)} ${currency}`;
+  if (cost === 0) return "¥0.00";
+  if (cost < 0.01) return `<¥0.01`;
+  return `¥${cost < 1 ? cost.toFixed(4) : cost.toFixed(2)}`;
+}
+
+/**
  * A price: per million tokens, input / output, such as "$0.15 / $0.6", then
  * `perMillion` if given; or per minute of audio for a model billed by the
  * second, "$0.006 / min".

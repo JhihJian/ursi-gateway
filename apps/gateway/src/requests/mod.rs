@@ -7,8 +7,10 @@ mod count;
 mod edge;
 mod log;
 mod metrics;
+mod pricing;
 mod record;
 mod recorder;
+mod statistics;
 
 pub use edge::track;
 pub use log::{RequestLog, attribute, charge};

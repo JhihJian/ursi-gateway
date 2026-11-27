@@ -18,6 +18,7 @@ export const routes = [
         ...page(() => import("@/pages/requests"), "RequestsPage"),
         children: [{ path: ":id", ...page(() => import("@/pages/request-detail"), "RequestDetailSheet") }],
       },
+      { path: "statistics", ...page(() => import("@/pages/statistics"), "StatisticsPage") },
       { path: "playground", ...page(() => import("@/pages/playground"), "PlaygroundPage") },
       { path: "providers", ...page(() => import("@/pages/providers"), "ProvidersPage") },
       { path: "models", ...page(() => import("@/pages/models"), "ModelsPage") },

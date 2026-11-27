@@ -421,6 +421,7 @@ mod tests {
                 input_tokens: 12,
                 output_tokens: 40,
                 cached_input_tokens: 0,
+                cache_write_input_tokens: 0,
                 seconds: None,
             }),
         }
@@ -446,6 +447,7 @@ mod tests {
             input_tokens: 12,
             output_tokens: 40,
             cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
             seconds: None,
         });
         let mut second = sample("openai", 5_000);
@@ -455,6 +457,7 @@ mod tests {
             input_tokens: 8,
             output_tokens: 20,
             cached_input_tokens: 4,
+            cache_write_input_tokens: 0,
             seconds: None,
         });
         let metrics = sums(&[first, second]);
@@ -483,6 +486,7 @@ mod tests {
             input_tokens: 5,
             output_tokens: 1,
             cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
             seconds: None,
         });
         let stats = sums(&[whole, one]).stats("openai");
@@ -508,6 +512,7 @@ mod tests {
             input_tokens: 50,
             output_tokens: 10,
             cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
             seconds: None,
         });
         let stats = sums(&[looped]).stats("openai");
@@ -574,6 +579,7 @@ mod tests {
             input_tokens: 10,
             output_tokens: 10,
             cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
             seconds: None,
         });
         let older = sample("openai", 65_000);
@@ -763,6 +769,7 @@ mod tests {
             input_tokens: 10,
             output_tokens: 2,
             cached_input_tokens: 90,
+            cache_write_input_tokens: 0,
             seconds: None,
         });
         assert_eq!(sums(&[cached]).stats("openai").cache_hit_rate, Some(1.0));

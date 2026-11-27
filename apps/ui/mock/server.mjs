@@ -508,6 +508,103 @@ function providerStats(name) {
   };
 }
 
+// The internal price list, as `pricing.rs` holds it: yuan per million tokens.
+const estimates = {
+  "deepseek-reasoner": { cache: 0.15, input: 4.5, output: 13.5, peak: { cache: 0.3, input: 9, output: 27 } },
+};
+
+/** A DeepSeek peak minute, in UTC; the list's off-peak is 00:30–16:30 Beijing. */
+function peakMinute(at) {
+  const beijing = new Date(at + 8 * 3600_000);
+  const minute = (beijing.getUTCHours() * 60 + beijing.getUTCMinutes()) % 1440;
+  return !(minute >= 30 && minute < 990);
+}
+
+/** One minute's usage numbers, as `/ui/api/statistics` gives a point. */
+function usagePoint(mine) {
+  const cached = mine.reduce((n, r) => n + (r.usage?.cached_input_tokens ?? 0), 0);
+  const input = mine.reduce((n, r) => n + (r.usage?.input_tokens ?? 0), 0);
+  const output = mine.reduce((n, r) => n + (r.usage?.output_tokens ?? 0), 0);
+  const worth = mine.reduce((n, r) => {
+    const list = estimates[r.model];
+    if (!list || !r.usage) return n;
+    const rates = peakMinute(Date.parse(r.started_at)) ? list.peak : list;
+    const hit = Math.min(r.usage.cached_input_tokens ?? 0, r.usage.input_tokens);
+    return (
+      n +
+      ((r.usage.input_tokens - hit) * rates.input + hit * rates.cache + r.usage.output_tokens * rates.output) / 1e6
+    );
+  }, 0);
+  return {
+    requests: mine.length,
+    errors: mine.filter((r) => r.status >= 400).length,
+    input_tokens: input,
+    output_tokens: output,
+    cached_input_tokens: cached,
+    cache_write_input_tokens: 0,
+    cost_estimated: worth > 0 ? worth : null,
+  };
+}
+
+/** Every provider × model a minute knows, with that minute's points. */
+function statisticsReport(minutes) {
+  const { now, offset, from } = seriesFrom(minutes);
+  const scope = (r, start) =>
+    r.status !== null && Date.parse(r.started_at) >= start && Date.parse(r.started_at) < start + 60_000;
+  const all = Array.from({ length: minutes }, (_, i) => {
+    const start = from + i * 60_000;
+    return usagePoint(records.filter((r) => scope(r, start)));
+  });
+  const rows = new Map();
+  for (let i = 0; i < minutes; i++) {
+    const start = from + i * 60_000;
+    for (const r of records.filter((r) => scope(r, start))) {
+      if (!r.model) continue;
+      const key = `${r.provider ?? "(unknown)"}/${r.model}`;
+      if (!rows.has(key)) rows.set(key, Array(minutes).fill(null));
+      rows.get(key)[i] = usagePoint([r]);
+    }
+  }
+  const models = [...rows.entries()]
+    .map(([key, pts]) => ({
+      provider: key.split("/")[0],
+      model: key.split("/").slice(1).join("/"),
+      ...sumPoints(pts),
+      points: pts,
+    }))
+    .sort((a, b) => a.requests - b.requests);
+  // Minutes the gateway was down leave gaps, not zeros; the mock is always up.
+  const points = all.map((p) => (p.requests ? p : null));
+  return {
+    minutes,
+    bucket_seconds: 60,
+    from: new Date(from).toISOString(),
+    seconds: now - from + offset,
+    currency: "cny",
+    total: sumPoints(all),
+    points,
+    models,
+  };
+}
+
+/** The sums of a row of points, as the gateway totals a scope. */
+function sumPoints(points) {
+  const have = points.filter((p) => p);
+  return have.reduce(
+    (acc, p) => ({
+      requests: acc.requests + p.requests,
+      errors: acc.errors + p.errors,
+      input_tokens: acc.input_tokens + p.input_tokens,
+      output_tokens: acc.output_tokens + p.output_tokens,
+      cached_input_tokens: acc.cached_input_tokens + p.cached_input_tokens,
+      cache_write_input_tokens: acc.cache_write_input_tokens + p.cache_write_input_tokens,
+      cost_estimated:
+        acc.cost_estimated === null && p.cost_estimated === null ? null : (acc.cost_estimated ?? 0) + (p.cost_estimated ?? 0),
+    }),
+    { requests: 0, errors: 0, input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, cost_estimated: null },
+  );
+}
+
 const metricsWindow = { seconds: 300, capped: false };
 
 /** What `mine` says over `seconds`, as the gateway sums it. */
@@ -1223,6 +1320,11 @@ const routesTable = {
       from: new Date(seriesFrom(minutes).from).toISOString(),
       providers: providerSeries(minutes),
     });
+  },
+  "GET /ui/api/statistics": (req, res) => {
+    let minutes = Number(new URL(req.url, "http://x").searchParams.get("minutes") ?? 360) || 360;
+    minutes = Math.min(1440, Math.max(1, minutes));
+    json(res, 200, statisticsReport(minutes));
   },
   "GET /ui/api/providers": (_req, res) =>
     json(res, 200, {

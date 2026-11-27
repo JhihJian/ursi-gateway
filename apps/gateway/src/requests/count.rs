@@ -22,6 +22,7 @@ pub(super) fn all(cx: &mut ClientContext, entry: &Arc<Entry>) -> Result<(), Faul
                     usage.input_tokens += t.input_tokens;
                     usage.output_tokens += t.output_tokens;
                     usage.cached_input_tokens += t.cached_input_tokens;
+                    usage.cache_write_input_tokens += t.cache_write_input_tokens;
                 }
                 Used::Seconds(seconds) => *usage.seconds.get_or_insert(0.0) += seconds,
             }

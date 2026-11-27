@@ -196,6 +196,7 @@ pub fn router(admin: Arc<Admin>, keys: Arc<ClientKeys>) -> Router {
         .route("/ui/api/overview", get(overview))
         .route("/ui/api/providers", get(providers))
         .route("/ui/api/providers/series", get(provider_series))
+        .route("/ui/api/statistics", get(statistics))
         .route(
             "/ui/api/providers/{name}/models",
             get(provider_models).put(save_provider_models),
@@ -490,6 +491,21 @@ struct Fresh {
 struct Series {
     /// How many minutes of points to draw: 30 unless given, from 1 to 180.
     minutes: Option<i64>,
+}
+
+/// `GET /ui/api/statistics?minutes=1440`: what the requests moved, worth
+/// and all, since the gateway began and a minute at a time for the last
+/// day. A point per minute sits on wall-clock minutes like the providers'
+/// series, the newest being the minute now; a minute without a finished
+/// request is `null`. `cost_estimated` is the internal price list's worth
+/// of a minute's tokens, in `currency`, and `None` for a model none
+/// prices; the config-priced `cost_usd` of a request is a different
+/// number, and stays in the log. A row per provider × model the window
+/// knows sits in `models`, busiest last; a request with no provider or
+/// model counts in the whole but has no row.
+async fn statistics(State(admin): State<Arc<Admin>>, Query(q): Query<Series>) -> Json<Value> {
+    let minutes = q.minutes.unwrap_or(1440).clamp(1, 1440) as u32;
+    Json(serde_json::to_value(admin.process.log.statistics().report(minutes)).unwrap_or_default())
 }
 
 /// `GET /ui/api/mcp/{name}/tools[?refresh=true]`: the tools server `name`
@@ -1189,6 +1205,58 @@ mod tests {
         // An unknown provider is 404.
         let (status, _) = send(&app, Method::GET, "/ui/api/providers/nope/models", "").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// A call through the gateway lands in the statistics: the whole, a
+    /// row per provider × model, and the estimate the price list makes of
+    /// a model it prices.
+    #[tokio::test]
+    async fn statistics_counts_a_call_and_estimates_its_worth() {
+        let anthropic = FakeAnthropic::start().await;
+        anthropic.answer(mockllm::Answer::text("hi"));
+        let config = format!(
+            "providers = {{ claude = {{ vendor = 'anthropic', base_url = '{}', key = 'sk-ant' }} }}\n",
+            anthropic.base_url(),
+        );
+        let app = App::new(Config::parse(&config).unwrap_or_else(|e| panic!("{e}")))
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let body = json!({ "model": "claude-x", "max_tokens": 8,
+            "messages": [{ "role": "user", "content": "hi" }] });
+        let (status, _) = send(&app, Method::POST, "/v1/messages", &body.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+        app.gateway().idle().await;
+
+        let (status, stats) = send(&app, Method::GET, "/ui/api/statistics?minutes=5", "").await;
+        assert_eq!(status, StatusCode::OK, "{stats}");
+        assert_eq!(stats["minutes"], json!(5));
+        assert_eq!(stats["bucket_seconds"], json!(60));
+        assert!(stats["from"].is_string(), "{stats}");
+        let points = stats["points"].as_array().expect("points");
+        assert_eq!(points.len(), 5);
+        let now = points.last().expect("the minute now");
+        assert_eq!(now["requests"], json!(1));
+        assert!(
+            now["input_tokens"].as_u64().unwrap_or_default() > 0,
+            "{now}"
+        );
+        assert!(
+            now["output_tokens"].as_u64().unwrap_or_default() > 0,
+            "{now}"
+        );
+        // No list prices claude-x, so the minute costs nothing estimated.
+        assert_eq!(now["cost_estimated"], Value::Null);
+        assert!(stats["total"]["requests"].as_u64().unwrap_or_default() >= 1);
+        let models = stats["models"].as_array().expect("models");
+        assert_eq!(models.len(), 1, "{stats}");
+        assert_eq!(models[0]["provider"], json!("claude"));
+        assert_eq!(models[0]["model"], json!("claude-x"));
+        assert_eq!(models[0]["requests"], json!(1));
+        assert_eq!(models[0]["cost_estimated"], Value::Null);
+        // A long window is cut to a day.
+        let (_, stats) = send(&app, Method::GET, "/ui/api/statistics?minutes=9000", "").await;
+        assert_eq!(stats["minutes"], json!(1440));
+        assert_eq!(stats["points"].as_array().map(Vec::len), Some(1440));
     }
 
     #[tokio::test]

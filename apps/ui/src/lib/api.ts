@@ -144,6 +144,44 @@ export interface ProvidersSeries {
   providers: ProviderSeries[];
 }
 
+/** One minute's usage, as `/ui/api/statistics` gives it. */
+export interface UsagePoint {
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  cache_write_input_tokens: number;
+  /** The internal price list's worth of the minute's tokens; null for a model none prices. */
+  cost_estimated: number | null;
+}
+
+/** One provider × model's series over the window, with its sums. */
+export interface ModelUsageSeries extends UsagePoint {
+  provider: string;
+  model: string;
+  /** A point per minute, oldest first; null for a minute without a finished request of this model. */
+  points: (UsagePoint | null)[];
+}
+
+/** `GET /ui/api/statistics`: what the requests moved, since the start and a minute at a time. */
+export interface Statistics {
+  minutes: number;
+  bucket_seconds: number;
+  /** When the oldest point's minute began, RFC 3339. */
+  from: string;
+  /** How much of the window the gateway really covered: its age or the window, whichever ends first. */
+  seconds: number;
+  /** The currency the estimates are of, such as `cny`. */
+  currency: string;
+  /** Every request since the gateway began, its minutes gone. */
+  total: UsagePoint;
+  /** All usage, a point per minute, oldest first; null for a minute without a finished request. */
+  points: (UsagePoint | null)[];
+  /** A row per provider × model the window knows, busiest last. */
+  models: ModelUsageSeries[];
+}
+
 /** An MCP server the gateway fronts, served to clients at `endpoint`. */
 export interface McpServer {
   name: string;
@@ -532,6 +570,8 @@ export const api = {
   providers: (signal?: AbortSignal) => getJson<Providers>("/ui/api/providers", signal),
   providerSeries: (minutes: number, signal?: AbortSignal) =>
     getJson<ProvidersSeries>(`/ui/api/providers/series?minutes=${minutes}`, signal),
+  statistics: (minutes: number, signal?: AbortSignal) =>
+    getJson<Statistics>(`/ui/api/statistics?minutes=${minutes}`, signal),
   mcpOverview: (signal?: AbortSignal) => getJson<McpOverview>("/ui/api/mcp", signal),
   mcpTools: (name: string, refresh: boolean, signal?: AbortSignal) =>
     getJson<McpTools>(`/ui/api/mcp/${encodeURIComponent(name)}/tools${refresh ? "?refresh=true" : ""}`, signal),

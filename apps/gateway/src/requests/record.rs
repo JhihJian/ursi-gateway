@@ -69,6 +69,10 @@ pub struct Usage {
     /// Of `input_tokens`, those read from a cache.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cached_input_tokens: u64,
+    /// Of `input_tokens`, those written to a cache, as a few providers say
+    /// apart; part of `input_tokens`, not an addition to it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_input_tokens: u64,
     /// Seconds of audio billed, as a transcription's provider may say
     /// instead of tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]

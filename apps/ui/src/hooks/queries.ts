@@ -44,6 +44,15 @@ export function useProviderSeries(minutes: number) {
   });
 }
 
+/** What the requests moved, worth and all, over the last `minutes` minutes. */
+export function useStatistics(minutes: number) {
+  return useQuery({
+    queryKey: ["statistics", minutes] as const,
+    queryFn: ({ signal }) => api.statistics(minutes, signal),
+    refetchInterval: 30_000,
+  });
+}
+
 /** The MCP servers with who uses them; refreshed for their counts. */
 export function useMcpOverview() {
   return useQuery({
