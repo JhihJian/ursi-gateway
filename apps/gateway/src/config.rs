@@ -1126,6 +1126,12 @@ fn pricing<'de, D: Deserializer<'de>>(d: D) -> Result<PricingConfig, D::Error> {
         return Err(bad("currency", "name it, such as `cny`"));
     }
     for (name, rates) in &pricing.models {
+        if name.is_empty() || name.split('/').any(str::is_empty) {
+            return Err(bad(
+                if name.is_empty() { "\"\"" } else { name },
+                "name the model, with or without a `vendor/` prefix",
+            ));
+        }
         let mut rates_of = [rates.input, rates.output]
             .into_iter()
             .chain(rates.cached_input)
@@ -1181,10 +1187,9 @@ fn pricing_utc_offset<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D:
         None => return Ok(None),
         Some(Number::Count(hours)) => hours as f64,
         Some(Number::Float(hours)) => hours,
-        Some(Number::Text(text)) => text
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| serde::de::Error::custom(format!("'{text}' is not an hour offset such as 8")))?,
+        Some(Number::Text(text)) => text.trim().parse::<f64>().map_err(|_| {
+            serde::de::Error::custom(format!("'{text}' is not an hour offset such as 8"))
+        })?,
     };
     Ok(Some(number))
 }
@@ -1246,7 +1251,9 @@ fn span<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
         None => None,
         Some(Number::Count(seconds)) => Some(Duration::from_secs(seconds)),
         Some(Number::Float(_)) => {
-            return Err(serde::de::Error::custom("a duration is a whole number of seconds"));
+            return Err(serde::de::Error::custom(
+                "a duration is a whole number of seconds",
+            ));
         }
         Some(Number::Text(text)) => Some(parse_duration(&text).map_err(serde::de::Error::custom)?),
     })
@@ -1647,6 +1654,23 @@ vendor = "groq"
             .map(|e| e.to_string())
             .unwrap_or_default();
         assert!(said.contains("bogus"), "{said}");
+    }
+
+    #[test]
+    fn a_priced_model_with_an_empty_or_half_named_key_is_refused() {
+        for key in ["", "zai/", "/glm-5.3", "zai//glm-5.3"] {
+            let text = format!("[pricing.models.\"{key}\"]\ninput = 1.0\noutput = 2.0\n");
+            let said = Config::parse(&text)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                said.contains("name the model"),
+                "`{key}` should be refused, said: {said}"
+            );
+        }
+        let good = Config::parse("[pricing.models.\"zai/glm-5.3\"]\ninput = 1.0\noutput = 2.0\n");
+        assert!(good.is_ok_and(|c| c.pricing.models.contains_key("zai/glm-5.3")));
     }
 
     #[test]

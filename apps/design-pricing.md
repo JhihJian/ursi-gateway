@@ -54,7 +54,8 @@ to = "16:30"
 - 未配置 `[pricing]` 或表为空：不产生任何成本数字，`cost` 字段不出现，
   统计的 `cost_estimated` 为 `null`，`currency` 缺省 `"cny"`。
 - 校验（启动与重载时拒绝错误配置）：所有费率必须是有限且 ≥ 0 的数字；
-  `utc_offset` 在 ±14 小时内；货币非空；`off_peak_rates` 必须伴随 `off_peak`；
+  `utc_offset` 在 ±14 小时内；货币非空；模型名非空且不含空段（`zai/`、`/glm`
+  这类拒绝，带或不带 `vendor/` 前缀均可）；`off_peak_rates` 必须伴随 `off_peak`；
   每段 `from < to`。
 - 模型按名匹配，双向容错：配置写 `glm-5.3` 时，`glm-5.3` 与 `zai/glm-5.3` 都按它计价；
   配置写 `zai/glm-5.3` 时两者亦然。
