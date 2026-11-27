@@ -494,17 +494,18 @@ struct Series {
 }
 
 /// `GET /ui/api/statistics?minutes=1440`: what the requests moved, worth
-/// and all, since the gateway began and a minute at a time for the last
-/// day. A point per minute sits on wall-clock minutes like the providers'
-/// series, the newest being the minute now; a minute without a finished
-/// request is `null`. `cost_estimated` is the internal price list's worth
-/// of a minute's tokens, in `currency`, and `None` for a model none
-/// prices; the config-priced `cost_usd` of a request is a different
-/// number, and stays in the log. A row per provider × model the window
-/// knows sits in `models`, busiest last; a request with no provider or
-/// model counts in the whole but has no row.
+/// and all, since the gateway began and a bucket at a time. A window of
+/// a day or less is a point per minute; a longer one, up to the month
+/// the ledger keeps, is a point per hour (`bucket_minutes` says which).
+/// Points sit on wall-clock buckets like the providers' series; a bucket
+/// without a finished request is `null`. `cost_estimated` is the internal
+/// price list's worth of a bucket's tokens, in `currency`, and `None` for
+/// a model none prices; the config-priced `cost_usd` of a request is a
+/// different number, and stays in the log. A row per provider × model
+/// the window knows sits in `models`, busiest last; a request with no
+/// provider or model counts in the whole but has no row.
 async fn statistics(State(admin): State<Arc<Admin>>, Query(q): Query<Series>) -> Json<Value> {
-    let minutes = q.minutes.unwrap_or(1440).clamp(1, 1440) as u32;
+    let minutes = q.minutes.unwrap_or(1440).clamp(1, 30 * 24 * 60) as u32;
     Json(serde_json::to_value(admin.process.log.statistics().report(minutes)).unwrap_or_default())
 }
 
@@ -1253,10 +1254,15 @@ mod tests {
         assert_eq!(models[0]["model"], json!("claude-x"));
         assert_eq!(models[0]["requests"], json!(1));
         assert_eq!(models[0]["cost_estimated"], Value::Null);
-        // A long window is cut to a day.
+        // A long window is hour buckets, a point an hour for the week asked.
         let (_, stats) = send(&app, Method::GET, "/ui/api/statistics?minutes=9000", "").await;
-        assert_eq!(stats["minutes"], json!(1440));
-        assert_eq!(stats["points"].as_array().map(Vec::len), Some(1440));
+        assert_eq!(stats["minutes"], json!(9000));
+        assert_eq!(stats["bucket_minutes"], json!(60));
+        assert_eq!(stats["points"].as_array().map(Vec::len), Some(9000 / 60));
+        // And a month is all it keeps.
+        let (_, stats) = send(&app, Method::GET, "/ui/api/statistics?minutes=60000", "").await;
+        assert_eq!(stats["minutes"], json!(30 * 24 * 60));
+        assert_eq!(stats["points"].as_array().map(Vec::len), Some(30 * 24));
     }
 
     #[tokio::test]

@@ -21,6 +21,9 @@ use super::record::{RequestRecord, rfc3339};
 /// How many minutes the ledger holds: a day of them.
 const DAY: usize = 24 * 60;
 
+/// How many hours the coarse ledger holds: 30 days of them.
+const HOURS_MAX: usize = 30 * 24;
+
 /// How many provider × model rows the ledger keeps. A row a new model
 /// evicts is the one idle longest; a gateway talking to more models than
 /// this loses the least recent rows' minutes, and its totals keep all.
@@ -114,6 +117,43 @@ impl Ring {
     }
 }
 
+/// A month of hour-long sums of the minute slots, in a ring. An hour
+/// `when` (an epoch minute divisible by 60) fills as its minutes do: a
+/// minute lands in the hour `when / 60` names, and each minute adds
+/// itself into the hour its minute belongs to, in the units of minutes.
+#[derive(Debug)]
+struct HourRing {
+    slots: Vec<Slot>,
+}
+
+impl HourRing {
+    fn new() -> Self {
+        Self {
+            slots: (0..HOURS_MAX)
+                .map(|_| Slot::empty(Slot::EMPTY_WHEN))
+                .collect(),
+        }
+    }
+
+    /// The slot the hour `when / 60` writes, emptied of whatever
+    /// month-old hour held it.
+    fn slot_for(&mut self, when: i64) -> &mut Slot {
+        let hour = when / 60;
+        let index = hour.rem_euclid(HOURS_MAX as i64) as usize;
+        let slot = &mut self.slots[index];
+        if slot.when != hour {
+            *slot = Slot::empty(hour);
+        }
+        slot
+    }
+
+    /// The slot holding the hour `hour`, if this month still does.
+    fn slot_at(&self, hour: i64) -> Option<Slot> {
+        let slot = self.slots[hour.rem_euclid(HOURS_MAX as i64) as usize];
+        (slot.when == hour).then_some(slot)
+    }
+}
+
 /// Which provider and model a row counts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ModelKey {
@@ -121,11 +161,12 @@ struct ModelKey {
     model: String,
 }
 
-/// A provider × model row: its day of minutes, and the minute its last
-/// request finished, by which idle rows are evicted.
+/// A provider × model row: its day of minutes, its month of hours, and
+/// the minute its last request finished, by which idle rows are evicted.
 #[derive(Debug)]
 struct Row {
     minutes: Ring,
+    hours: HourRing,
     last: i64,
 }
 
@@ -179,6 +220,9 @@ pub struct ModelSeries {
 pub struct StatisticsReport {
     pub minutes: u32,
     pub bucket_seconds: u64,
+    /// How many minutes of wall-clock time one point sums: 1 for a
+    /// minute-bucketed report, 60 once the window needs the hours.
+    pub bucket_minutes: u32,
     /// When the oldest point began.
     pub from: String,
     /// How much of the window the gateway really covered: its age, or the
@@ -202,6 +246,8 @@ pub struct Statistics {
     started: Instant,
     /// Every finished request, a minute at a time.
     all: Mutex<Ring>,
+    /// Every finished request, an hour at a time, a month deep.
+    all_hours: Mutex<HourRing>,
     /// Every request since the beginning, its minutes gone.
     total: Mutex<Slot>,
     /// Each provider × model's minutes.
@@ -219,6 +265,7 @@ impl Statistics {
         Self {
             started: Instant::now(),
             all: Mutex::new(Ring::new()),
+            all_hours: Mutex::new(HourRing::new()),
             total: Mutex::new(Slot::empty(Slot::EMPTY_WHEN)),
             models: Mutex::new(HashMap::new()),
         }
@@ -231,6 +278,10 @@ impl Statistics {
         {
             let mut all = self.all.lock();
             all.slot_for(when).hold(record, failed);
+        }
+        {
+            let mut all_hours = self.all_hours.lock();
+            all_hours.slot_for(when).hold(record, failed);
         }
         {
             let mut total = self.total.lock();
@@ -256,20 +307,26 @@ impl Statistics {
         }
         let row = models.entry(key).or_insert_with(|| Row {
             minutes: Ring::new(),
+            hours: HourRing::new(),
             last: when,
         });
         row.last = row.last.max(when);
         row.minutes.slot_for(when).hold(record, failed);
+        row.hours.slot_for(when).hold(record, failed);
     }
 
     /// The last `minutes` minutes, oldest first, with their sums per row
-    /// and the usage since the beginning. The newest point is the minute
-    /// now, whether or not one finished in it; a request a clock set back
-    /// dated lands in its own minute, and shows when the window reaches
-    /// it.
+    /// and the usage since the beginning. A window of a day or less is a
+    /// point per minute; a longer one is a point per hour, from the
+    /// month of hour slots, still oldest first with the newest point the
+    /// bucket now sits in. A request a clock set back dated lands in its
+    /// own bucket, and shows when the window reaches it.
     pub fn report(&self, minutes: u32) -> StatisticsReport {
         let span = minutes as i64;
         let end = epoch_minute();
+        if span > DAY as i64 {
+            return self.hour_report(span, end);
+        }
         let start = end - (span - 1);
         let seconds = (self.started.elapsed().as_secs_f64()).min(minutes as f64 * 60.0);
 
@@ -355,8 +412,112 @@ impl Statistics {
         StatisticsReport {
             minutes,
             bucket_seconds: 60,
+            bucket_minutes: 1,
             from: rfc3339(
                 SystemTime::UNIX_EPOCH + std::time::Duration::from_secs((start * 60) as u64),
+            ),
+            seconds,
+            currency: "cny",
+            total: UsagePoint::from(&*self.total.lock()),
+            points,
+            models: rows,
+        }
+    }
+
+    /// The hour-bucketed view of a window longer than a day: a point
+    /// per hour, oldest first, each priced by its hour's rates. The
+    /// window starts whole hours in, so every point but the last is a
+    /// full hour; the last is the hour now, which has run only as far
+    /// as it has, as the minute view's newest point does. `seconds`
+    /// stays the honest cover of the whole window.
+    fn hour_report(&self, span: i64, end: i64) -> StatisticsReport {
+        let now_hour = end / 60;
+        let last_hour = now_hour;
+        let hours = (span / 60).clamp(1, HOURS_MAX as i64);
+        let first_hour = last_hour - (hours - 1);
+        let seconds = (self.started.elapsed().as_secs_f64()).min(span as f64 * 60.0);
+
+        let models = self.models.lock();
+        let mut rows: Vec<ModelSeries> = Vec::with_capacity(models.len());
+        let mut worth: HashMap<i64, f64> = HashMap::new();
+        for (key, row) in models.iter() {
+            let mut points: Vec<Option<UsagePoint>> = Vec::with_capacity(hours as usize);
+            let mut sums = UsagePoint {
+                requests: 0,
+                errors: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cached_input_tokens: 0,
+                cache_write_input_tokens: 0,
+                cost_estimated: None,
+            };
+            for hour in first_hour..=last_hour {
+                let Some(slot) = row.hours.slot_at(hour) else {
+                    points.push(None);
+                    continue;
+                };
+                let mut point = UsagePoint::from(&slot);
+                point.cost_estimated = pricing::estimate(
+                    &key.model,
+                    hour * 60,
+                    pricing::Tokens {
+                        input: slot.input_tokens,
+                        cached: slot.cached_input_tokens,
+                        cache_write: slot.cache_write_input_tokens,
+                        output: slot.output_tokens,
+                    },
+                )
+                .map(|(_, worth)| worth);
+                sums.requests += point.requests;
+                sums.errors += point.errors;
+                sums.input_tokens += point.input_tokens;
+                sums.output_tokens += point.output_tokens;
+                sums.cached_input_tokens += point.cached_input_tokens;
+                sums.cache_write_input_tokens += point.cache_write_input_tokens;
+                if let Some(cost) = point.cost_estimated {
+                    *sums.cost_estimated.get_or_insert(0.0) += cost;
+                    *worth.entry(hour).or_default() += cost;
+                }
+                points.push(Some(point));
+            }
+            if sums.requests == 0 {
+                continue;
+            }
+            rows.push(ModelSeries {
+                provider: key.provider.clone(),
+                model: key.model.clone(),
+                points,
+                requests: sums.requests,
+                errors: sums.errors,
+                input_tokens: sums.input_tokens,
+                output_tokens: sums.output_tokens,
+                cached_input_tokens: sums.cached_input_tokens,
+                cache_write_input_tokens: sums.cache_write_input_tokens,
+                cost_estimated: sums.cost_estimated,
+            });
+        }
+        rows.sort_by_key(|row| (row.requests, row.input_tokens + row.output_tokens));
+        drop(models);
+        let points: Vec<Option<UsagePoint>> = {
+            let all = self.all_hours.lock();
+            (first_hour..=last_hour)
+                .map(|hour| {
+                    let slot = all.slot_at(hour)?;
+                    let mut point = UsagePoint::from(&slot);
+                    if let Some(&cost) = worth.get(&hour) {
+                        point.cost_estimated = Some(cost);
+                    }
+                    Some(point)
+                })
+                .collect()
+        };
+
+        StatisticsReport {
+            minutes: span as u32,
+            bucket_seconds: 3600,
+            bucket_minutes: 60,
+            from: rfc3339(
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs((first_hour * 3600) as u64),
             ),
             seconds,
             currency: "cny",
@@ -701,5 +862,84 @@ mod tests {
             .sum();
         let rows: f64 = report.models.iter().filter_map(|r| r.cost_estimated).sum();
         assert!((whole - rows).abs() < 1e-9, "{whole} != {rows}");
+    }
+
+    #[test]
+    fn a_window_over_a_day_is_hour_buckets() {
+        let stats = Statistics::new();
+        let now = epoch_minute();
+        // Anchored to whole hours: one request in each of the two hours
+        // before this one, and one in the hour now, which has run only
+        // as far as it has.
+        let this_hour = now / 60 * 60;
+        stats.note(
+            this_hour - 120,
+            &record(Some("ds"), Some("deepseek-chat"), 10, 0),
+            false,
+        );
+        stats.note(
+            this_hour - 60,
+            &record(Some("ds"), Some("deepseek-chat"), 5, 0),
+            false,
+        );
+        stats.note(now, &record(Some("ds"), Some("deepseek-chat"), 3, 0), false);
+        let report = stats.report(7 * 24 * 60);
+        assert_eq!(report.bucket_minutes, 60);
+        assert_eq!(report.bucket_seconds, 3600);
+        let points = report.points.as_slice();
+        assert_eq!(points.len(), 7 * 24, "a point an hour for a week");
+        assert_eq!(points[points.len() - 3].as_ref().unwrap().input_tokens, 10);
+        assert_eq!(points[points.len() - 2].as_ref().unwrap().input_tokens, 5);
+        assert_eq!(
+            points.last().unwrap().as_ref().unwrap().input_tokens,
+            3,
+            "the hour now shows what has run so far"
+        );
+        let [row] = &report.models[..] else {
+            panic!("one row")
+        };
+        assert_eq!(row.requests, 3, "the row sums every hour of the window");
+        assert_eq!(row.input_tokens, 18);
+        assert_eq!(report.total.input_tokens, 18);
+    }
+
+    #[test]
+    fn an_hour_bucket_prices_by_its_hour() {
+        let stats = Statistics::new();
+        let now = epoch_minute();
+        let last_hour = now / 60 * 60 - 60;
+        stats.note(
+            last_hour,
+            &record(Some("ds"), Some("deepseek-chat"), 1_000_000, 0),
+            false,
+        );
+        let report = stats.report(3 * 24 * 60);
+        // The full hour before this one prices at one rate, whole.
+        let cost = report.points[report.points.len() - 2]
+            .as_ref()
+            .unwrap()
+            .cost_estimated;
+        // A full hour earlier is often the other rate; whatever it is,
+        // the hour's million input tokens price at one rate, whole.
+        assert!(cost.is_some_and(|c| [1.0, 2.0].contains(&c)), "{cost:?}");
+    }
+
+    #[test]
+    fn a_window_over_a_month_is_cut_to_the_hours_there_are() {
+        let stats = Statistics::new();
+        stats.note(
+            epoch_minute(),
+            &record(Some("ds"), Some("deepseek-chat"), 1, 0),
+            false,
+        );
+        let report = stats.report(10 * 24 * 60);
+        assert_eq!(report.bucket_minutes, 60);
+        assert_eq!(report.points.as_slice().len(), 10 * 24, "ten days of hours");
+        let report = stats.report(60 * 24 * 60);
+        assert_eq!(
+            report.points.as_slice().len(),
+            HOURS_MAX,
+            "a month is all the ledger has"
+        );
     }
 }

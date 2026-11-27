@@ -168,6 +168,8 @@ export interface ModelUsageSeries extends UsagePoint {
 export interface Statistics {
   minutes: number;
   bucket_seconds: number;
+  /** How many minutes one point sums: 1 for a day or less, 60 beyond it. */
+  bucket_minutes: number;
   /** When the oldest point's minute began, RFC 3339. */
   from: string;
   /** How much of the window the gateway really covered: its age or the window, whichever ends first. */

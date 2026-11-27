@@ -23,10 +23,26 @@ const ranges = [
   { minutes: 60, label: "1h" },
   { minutes: 360, label: "6h" },
   { minutes: 1440, label: "24h" },
+  { minutes: 7 * 1440, label: "7d" },
+  { minutes: 30 * 1440, label: "30d" },
 ] as const;
 
 /** How many minutes the page asks for when it opens. */
 const DEFAULT_MINUTES = 360;
+
+/**
+ * Beyond this many points a chart thins its line to, sampling the
+ * series so 30 days of hours still draw, gaps and all.
+ */
+const PLOT_POINTS_MAX = 400;
+
+/** Every `step`-th point of `values`, keeping the last, gaps and all. */
+function thinned<T>(values: T[], step: number): T[] {
+  if (step <= 1) return values;
+  const out: T[] = [];
+  for (let i = 0; i < values.length; i += step) out.push(values[Math.min(i, values.length - 1)]);
+  return out;
+}
 
 /** One line per provider × model, in the order the report lists them. */
 const palette = [
@@ -113,17 +129,40 @@ function Segments({ values, color, dim }: { values: (number | null)[]; color: st
   );
 }
 
-/** The minute a hover sits on, as a clock, and how long ago it was. */
-function MinuteReadout({ from, count, index }: { from: number; count: number; index: number }) {
-  const minute = new Date(from + index * 60_000);
-  const clock = minute.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  const ago = count - 1 - index;
+/** The bucket a hover sits on, as a clock, and how long ago it was. */
+function MinuteReadout({
+  from,
+  count,
+  index,
+  bucketMs,
+}: {
+  from: number;
+  count: number;
+  index: number;
+  bucketMs: number;
+}) {
+  const at = new Date(from + index * bucketMs);
+  const clock = at.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const agoBuckets = count - 1 - index;
+  const ago =
+    bucketMs >= 3_600_000
+      ? agoBuckets === 0
+        ? "this hour"
+        : agoBuckets === 1
+          ? "1 h ago"
+          : `${agoBuckets} h ago`
+      : agoBuckets <= 0
+        ? "this minute"
+        : `${agoBuckets} min ago`;
   return (
     <div className="mt-1 flex items-baseline gap-2 text-lg font-semibold tracking-tight tabular">
       {clock}
-      <span className="text-xs font-normal tracking-normal text-muted-foreground">
-        {ago <= 0 ? "this minute" : `${ago} min ago`}
-      </span>
+      <span className="text-xs font-normal tracking-normal text-muted-foreground">{ago}</span>
     </div>
   );
 }
@@ -134,13 +173,17 @@ function SeriesChart({
   color,
   onHover,
   active,
+  pointsMax,
 }: {
   series: ModelUsageSeries;
   color: string;
   onHover: (index: number | null) => void;
   active: number | null;
+  /** The most points a chart draws; more are thinned to this. */
+  pointsMax: number;
 }) {
-  const points = series.points;
+  const step = Math.ceil(series.points.length / pointsMax);
+  const points = thinned(series.points, step);
   const count = points.length;
   const index = Math.max(0, Math.min(count - 1, active ?? count - 1));
   const at = points[index];
@@ -205,7 +248,11 @@ export function StatisticsPage() {
 
   const points = data?.points ?? [];
   const count = points.length;
-  const index = Math.max(0, Math.min(count - 1, active ?? count - 1));
+  const bucketMs = (data?.bucket_minutes ?? 1) * 60_000;
+  // Charts hover over thinned points; the readout speaks of real buckets.
+  const step = Math.ceil(count / PLOT_POINTS_MAX) || 1;
+  const index =
+    active === null ? Math.max(0, count - 1) : Math.min(count - 1, active * step);
   const from = data ? Date.parse(data.from) : Number.NaN;
   const at = points[index];
   const models = data?.models ?? [];
@@ -302,12 +349,16 @@ export function StatisticsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs font-medium text-muted-foreground">
-              Tokens, per minute, last {data?.minutes ?? minutes} minutes
+              Tokens, per{" "}
+              {(data?.bucket_minutes ?? 1) > 1
+                ? `${data?.bucket_minutes} minutes`
+                : "minute"}
+              , last {data?.minutes ?? minutes} minutes
             </div>
             {Number.isNaN(from) ? (
               <Skeleton className="mt-1 h-6 w-24" />
             ) : (
-              <MinuteReadout from={from} count={count} index={index} />
+              <MinuteReadout from={from} count={count} index={index} bucketMs={bucketMs} />
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Models shown">
@@ -369,13 +420,18 @@ export function StatisticsPage() {
                   color={palette[models.indexOf(series) % palette.length]}
                   onHover={setActive}
                   active={active}
+                  pointsMax={PLOT_POINTS_MAX}
                 />
               ))}
             </div>
           )}
           {!isPending && models.length > 0 && (
             <div className="mt-2 flex justify-between text-[11px] text-muted-foreground tabular">
-              <span>{data?.minutes ?? minutes} min ago</span>
+              <span>
+                {(data?.bucket_minutes ?? 1) > 1
+                  ? `${Math.round((data?.minutes ?? minutes) / 60)} h ago`
+                  : `${data?.minutes ?? minutes} min ago`}
+              </span>
               <span>{at ? `${formatCount(at.input_tokens)} in` : "—"}</span>
               <span>now</span>
             </div>

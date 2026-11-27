@@ -548,20 +548,28 @@ function usagePoint(mine) {
 
 /** Every provider × model a minute knows, with that minute's points. */
 function statisticsReport(minutes) {
-  const { now, offset, from } = seriesFrom(minutes);
-  const scope = (r, start) =>
-    r.status !== null && Date.parse(r.started_at) >= start && Date.parse(r.started_at) < start + 60_000;
-  const all = Array.from({ length: minutes }, (_, i) => {
-    const start = from + i * 60_000;
+  const hourly = minutes > 1440;
+  const bucketMs = hourly ? 3_600_000 : 60_000;
+  const buckets = hourly ? Math.min(Math.round(minutes / 60), 30 * 24) : minutes;
+  const { now, offset } = seriesFrom(hourly ? 60 : minutes);
+  // Buckets sit on the wall clock; the last one is the one now.
+  const end = hourly ? Math.floor(now / bucketMs) * bucketMs : now - offset;
+  const from = end - (buckets - 1) * bucketMs;
+  const scope = (r, start) => {
+    const at = Date.parse(r.started_at);
+    return r.status !== null && at >= start && at < start + bucketMs;
+  };
+  const all = Array.from({ length: buckets }, (_, i) => {
+    const start = from + i * bucketMs;
     return usagePoint(records.filter((r) => scope(r, start)));
   });
   const rows = new Map();
-  for (let i = 0; i < minutes; i++) {
-    const start = from + i * 60_000;
+  for (let i = 0; i < buckets; i++) {
+    const start = from + i * bucketMs;
     for (const r of records.filter((r) => scope(r, start))) {
       if (!r.model) continue;
       const key = `${r.provider ?? "(unknown)"}/${r.model}`;
-      if (!rows.has(key)) rows.set(key, Array(minutes).fill(null));
+      if (!rows.has(key)) rows.set(key, Array(buckets).fill(null));
       rows.get(key)[i] = usagePoint([r]);
     }
   }
@@ -573,20 +581,20 @@ function statisticsReport(minutes) {
       points: pts,
     }))
     .sort((a, b) => a.requests - b.requests);
-  // Minutes the gateway was down leave gaps, not zeros; the mock is always up.
+  // Buckets without a finished request leave gaps, not zeros.
   const points = all.map((p) => (p.requests ? p : null));
   return {
     minutes,
-    bucket_seconds: 60,
+    bucket_seconds: hourly ? 3600 : 60,
+    bucket_minutes: hourly ? 60 : 1,
     from: new Date(from).toISOString(),
-    seconds: now - from + offset,
+    seconds: now - from + (hourly ? 0 : offset),
     currency: "cny",
     total: sumPoints(all),
     points,
     models,
   };
 }
-
 /** The sums of a row of points, as the gateway totals a scope. */
 function sumPoints(points) {
   const have = points.filter((p) => p);
@@ -1323,7 +1331,7 @@ const routesTable = {
   },
   "GET /ui/api/statistics": (req, res) => {
     let minutes = Number(new URL(req.url, "http://x").searchParams.get("minutes") ?? 360) || 360;
-    minutes = Math.min(1440, Math.max(1, minutes));
+    minutes = Math.min(30 * 24 * 60, Math.max(1, minutes));
     json(res, 200, statisticsReport(minutes));
   },
   "GET /ui/api/providers": (_req, res) =>

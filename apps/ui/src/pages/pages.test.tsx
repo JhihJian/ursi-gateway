@@ -402,6 +402,45 @@ describe("StatisticsPage", () => {
     expect(screen.getByText(/last 1440 minutes/i)).toBeInTheDocument();
   });
 
+  it("draws a week as hour buckets, thinned for the plot", async () => {
+    const priced = {
+      requests: 4,
+      errors: 0,
+      input_tokens: 4_800,
+      output_tokens: 360,
+      cached_input_tokens: 0,
+      cache_write_input_tokens: 0,
+      cost_estimated: 0.42,
+    };
+    const week = report(7 * 1440);
+    const hourly = {
+      ...week,
+      bucket_seconds: 3600,
+      bucket_minutes: 60,
+      minutes: 7 * 1440,
+      seconds: 7 * 24 * 3600,
+      points: Array.from({ length: 7 * 24 }, (_, i) =>
+        i === 7 * 24 - 1 ? priced : null,
+      ),
+      models: [
+        {
+          provider: "deepseek",
+          model: "deepseek-reasoner",
+          ...priced,
+          points: Array.from({ length: 7 * 24 }, (_, i) =>
+            i === 7 * 24 - 1 ? priced : null,
+          ),
+        },
+      ],
+    };
+    serveApi({ "GET /ui/api/statistics": () => json(hourly) });
+    renderPage(<StatisticsPage />);
+    expect(await screen.findByText(/per 60 minutes/)).toBeInTheDocument();
+    expect(screen.getByText(/last 10080 minutes|last 10,080 minutes/i)).toBeInTheDocument();
+    // 168 hours thin to well under the plot cap and still draw the newest hour.
+    expect(screen.getAllByText(/this hour/).length).toBeGreaterThan(0);
+  });
+
   it("says there is nothing to plot when no model moved anything", async () => {
     serveApi({
       "GET /ui/api/statistics": () =>

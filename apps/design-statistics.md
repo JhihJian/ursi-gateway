@@ -17,6 +17,7 @@ Overview 与 Providers 页回答的是「现在快不快」，回答不了「一
 `Statistics` 挂在 `RequestLog` 上，`finish()` 时记账（失败请求也计，`errors` 有值）：
 
 - **分钟桶**：容量 1440（一天）的环形数组，索引 = `epoch_ms / 60000 % 1440`，同槽覆盖。每桶按 provider × model 存 requests/errors/input/output/cached/cache_write。
+- **小时桶**：容量 720（30 天）的第二层环形数组，槽 = 整点。`note()` 写分钟桶时同步累加进所属小时槽（整体与各模型行），无独立采集路径；读超过一天时改由小时层出数。
 - **生命周期累计**：一份 `total`，随分钟桶一起累加，供「since start」展示。
 - **模型键上限**：最多 128 个 provider × model 行，超出按最久未更新驱逐，防异常流量把内存撑爆。正常部署远达不到。
 - **时钟回拨**：请求落在它自称的分钟；向前跳变的空档记为 null 点，不做插值。
@@ -40,12 +41,13 @@ Overview 与 Providers 页回答的是「现在快不快」，回答不了「一
 
 ## API
 
-`GET /ui/api/statistics?minutes=N`，N 默认 360、钳制 1..=1440，风格对齐 `/ui/api/providers/series`：
+`GET /ui/api/statistics?minutes=N`，N 默认 360、钳制 1..=43200（30 天），风格对齐 `/ui/api/providers/series`。窗口 ≤ 1440 分钟返回分钟点，更大窗口返回整点小时点：
 
 ```json
 {
   "minutes": 360,
   "bucket_seconds": 60,
+  "bucket_minutes": 1,
   "from": "RFC3339（最旧点的分钟起点）",
   "seconds": 21600,
   "currency": "cny",
@@ -57,15 +59,17 @@ Overview 与 Providers 页回答的是「现在快不快」，回答不了「一
 }
 ```
 
-- `points` 最旧在前、最新为当前分钟；没有完成请求的分钟是 null（缺口），不是零。
-- `seconds` 是真实覆盖秒数：`min(窗口, 进程运行时长)`，供 UI 说明可信范围。
-- `models` 只列窗口内有请求的行，按请求量升序（busiest last），每行带自己的分钟序列。
+- `points` 最旧在前、最新为当前桶；没有完成请求的桶是 null（缺口），不是零。
+- `bucket_minutes` 标明一个点聚合多少分钟：分钟视图为 1、小时视图为 60。
+- `seconds` 是真实覆盖秒数：分钟视图为 `min(窗口, 进程运行时长)`，小时视图按整点窗口给出。
+- `models` 只列窗口内有请求的行，按请求量升序（busiest last），每行带自己的点序列。
 - 无 provider 的请求（如 MCP 调用）计入 `total` 与全局 `points`，不设模型行。
 
 ## UI（/statistics，monitor 组）
 
 - 顶部四个汇总卡：窗口内 requests/tokens in/tokens out/估算价值，副行给 since start 数字。
-- 中部每行一个 provider × model 的小图（输入实线、输出同色淡化），30s 轮询；悬浮任一图，所有图共享同一分钟读数（时钟 + 多少分钟前）；顶部 chips 反选要画的模型，与 Overview 图表交互一致。
+- 中部每行一个 provider × model 的小图（输入实线、输出同色淡化），30s 轮询；悬浮任一图，所有图共享同一桶读数（时钟 + 多久之前）；顶部 chips 反选要画的模型，与 Overview 图表交互一致。
+- 时间范围档位 30m/1h/6h/24h/7d/30d；超过一天的窗口按小时桶画，超过 400 点时等距抽稀线条，悬浮读数按 `bucket_minutes` 映射回真实桶。
 - 底部表格：窗口汇总按 provider × model（busiest last），未定价模型显示破折号，脚注说明价值是内置表的估算、与请求里配置定价的 `cost_usd` 不是一回事。
 
 ## 已知限制
