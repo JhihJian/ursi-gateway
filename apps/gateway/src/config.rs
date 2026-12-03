@@ -342,6 +342,12 @@ pub struct ProviderConfig {
     /// wins over `include`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelFilterConfig>,
+    /// Whether it is switched on. A provider switched off is checked and
+    /// listed, but routes nothing: a route's candidate falls through to its
+    /// next, a `provider/model` prefix falls to the kind's default, and its
+    /// models are neither listed nor picked. On unless set `false`.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
 }
 
 /// Which of a provider's models are exposed: those `include` globs (all, if

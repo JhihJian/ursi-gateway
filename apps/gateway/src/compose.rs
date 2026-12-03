@@ -42,6 +42,10 @@ pub struct Upstream {
     /// access: a call naming `provider/model` outright still reaches the
     /// provider.
     pub filter: ToolFilter,
+    /// Whether the config switches it on (`enabled`). An off provider stays
+    /// in the plan, so routes may name it and the admin API lists it, but
+    /// is neither registered nor routed: see [`Plan::on`].
+    pub enabled: bool,
 }
 
 /// One format of a provider: the core provider registered for it.
@@ -78,6 +82,13 @@ impl Plan {
     pub fn serves(&self, format: &str) -> bool {
         self.serve.iter().any(|s| s == format)
     }
+
+    /// The providers switched on: the ones registered, routed, listed and
+    /// probed. The others stay in [`Self::upstreams`] to be checked, named
+    /// by routes and shown.
+    pub fn on(&self) -> impl Iterator<Item = &Upstream> {
+        self.upstreams.iter().filter(|u| u.enabled)
+    }
 }
 
 /// The gateway `config` says, its providers reading up to `limit` bytes of
@@ -95,9 +106,10 @@ pub fn compose(
         let declared = config.models.values().filter(|m| m.provider == u.name);
         u.models = declared.cloned().collect();
     }
+    let on: Vec<&Upstream> = upstreams.iter().filter(|u| u.enabled).collect();
     let serve = match &config.formats {
         Some(serve) => serve.clone(),
-        None => default_serve(&upstreams, formats),
+        None => default_serve(&on, formats),
     };
     let served = served(&serve, &upstreams, formats)?;
     let routing = &config.plugins.routing;
@@ -116,8 +128,8 @@ pub fn compose(
             "providers: none configured; add one, such as `[providers.openai]` with `vendor = 'openai'`",
         ));
     }
-    let catalog = catalog(&upstreams, config)?;
-    let routes = Arc::new(routes(&upstreams, rules, routing.default.clone()).with_catalog(catalog));
+    let catalog = catalog(&on, config)?;
+    let routes = Arc::new(routes(&on, rules, routing.default.clone()).with_catalog(catalog));
     let gateway = (served.into_iter()).try_fold(gateway, |gateway, f| f.serve(gateway, &routes))?;
     let plan = Plan {
         upstreams,
@@ -130,8 +142,9 @@ pub fn compose(
 }
 
 /// What the gateway knows of its providers' models, to begin with: the
-/// models the config declares of each, until it lists its own.
-fn catalog(upstreams: &[Upstream], config: &Config) -> Result<Arc<Catalog>, Fault> {
+/// models the config declares of each, until it lists its own. Of the
+/// providers switched on alone: an off one is neither listed nor routed.
+fn catalog(upstreams: &[&Upstream], config: &Config) -> Result<Arc<Catalog>, Fault> {
     let named = |m: &&Model| upstreams.iter().any(|u| u.name == m.provider);
     if let Some(m) = config.models.values().find(|m| !named(m)) {
         let names: Vec<&str> = upstreams.iter().map(|u| u.name.as_str()).collect();
@@ -154,8 +167,10 @@ fn catalog(upstreams: &[Upstream], config: &Config) -> Result<Arc<Catalog>, Faul
     Ok(Arc::new(catalog))
 }
 
-/// The routes to `upstreams`: by `rules`, then by default to `default`.
-fn routes(upstreams: &[Upstream], rules: Vec<Rule>, default: Option<String>) -> Routes {
+/// The routes to `upstreams`, the providers switched on: by `rules`, then by
+/// default to `default`. A route's candidate among the others is passed over
+/// as one that serves no such kind, so the route falls to its next.
+fn routes(upstreams: &[&Upstream], rules: Vec<Rule>, default: Option<String>) -> Routes {
     let mut routes = Routes::new();
     for u in upstreams {
         let speaks = u.entries.iter().map(|e| Speaks {
@@ -190,10 +205,15 @@ fn providers(
         let owner = format!("provider '{name}'");
         let network = crate::network::of(&owner, network, &config.network, p.proxy.as_ref())?;
         let upstream = upstream(name, p, formats, network)?;
+        let on = upstream.enabled;
         let provider = upstream.provider.clone().limit(limit).sessions(sessions);
-        gateway = provider
-            .register(gateway)
-            .map_err(|e| Fault::config(format!("provider '{name}': {}", e.message())))?;
+        // An off provider is not registered: nothing reaches it, and it
+        // holds no connections.
+        if on {
+            gateway = provider
+                .register(gateway)
+                .map_err(|e| Fault::config(format!("provider '{name}': {}", e.message())))?;
+        }
         upstreams.push(upstream);
     }
     Ok((gateway, upstreams))
@@ -270,9 +290,9 @@ pub(crate) fn valid_provider_name(name: &str) -> bool {
 
 /// The formats served when the config names none: every client chat
 /// format, every client format of a media or realtime kind some provider
-/// speaks, and Responses over WebSocket if a provider speaks it; not
+/// switched on speaks, and Responses over WebSocket if one speaks it; not
 /// passthrough, which takes every request.
-fn default_serve(upstreams: &[Upstream], formats: &[KnownFormat]) -> Vec<String> {
+fn default_serve(upstreams: &[&Upstream], formats: &[KnownFormat]) -> Vec<String> {
     let mut serve = vec!["openai-chat".to_owned(), "anthropic-messages".to_owned()];
     let entries = || upstreams.iter().flat_map(|u| &u.entries);
     let spoken = |kind: &'static str| entries().any(|e| e.kind == kind);
@@ -441,6 +461,7 @@ fn upstream(
         key_from: key_from.unwrap_or_else(|| "client credentials".to_owned()),
         models: Vec::new(),
         filter: models_filter(p.models.as_ref()),
+        enabled: p.enabled,
         provider,
     })
 }

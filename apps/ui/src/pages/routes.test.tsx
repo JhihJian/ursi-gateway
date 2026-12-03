@@ -12,6 +12,7 @@ const provider = (name: string): Provider => ({
   kinds: ["chat"],
   base_url: `https://api.${name}.test`,
   credentials: "gateway",
+  enabled: true,
   requests: 0,
   errors: 0,
   avg_latency_ms: null,
@@ -40,19 +41,19 @@ const routes: Routes = {
       fallback: true, hedge_ms: null, tries: 1,
       to: [
         {
-          target: "groq/llama-3.3", provider: "groq", model: "llama-3.3", weight: 1,
+          target: "groq/llama-3.3", provider: "groq", model: "llama-3.3", weight: 1, enabled: true,
           price: { input: 0.59, output: 0.79 },
           seen: { latency_ms: 240, error_rate: 0.5, calls: 4, failures: 3, cooling: true },
         },
-        { target: "anthropic/claude", provider: "anthropic", model: "claude", weight: 1, price: null, seen: null },
+        { target: "anthropic/claude", provider: "anthropic", model: "claude", weight: 1, enabled: true, price: null, seen: null },
       ],
     },
     {
       name: "llama-*", glob: true, pick: "first", needs: [], clients: [], kinds: [],
       fallback: true, hedge_ms: 200, tries: 1,
       to: [
-        { target: "groq", provider: "groq", model: null, weight: 1, price: null, seen: null },
-        { target: "deepseek/{model}-chat", provider: "deepseek", model: null, weight: 1, price: null, seen: null },
+        { target: "groq", provider: "groq", model: null, weight: 1, enabled: true, price: null, seen: null },
+        { target: "deepseek/{model}-chat", provider: "deepseek", model: null, weight: 1, enabled: true, price: null, seen: null },
       ],
     },
   ],

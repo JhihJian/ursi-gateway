@@ -32,7 +32,11 @@ impl Built {
             .unwrap_or_default();
         let providers = upstreams.iter().map(|u| {
             let formats: Vec<&str> = u.entries.iter().map(|e| e.format.as_str()).collect();
-            format!("{:<width$}  {}", u.name, formats.join(", "))
+            let name = match u.enabled {
+                true => u.name.clone(),
+                false => format!("{} (off)", u.name),
+            };
+            format!("{:<width$}  {}", name, formats.join(", "))
         });
         let providers: Vec<String> = providers.collect();
         match (providers.is_empty(), self.plan.mcp.is_empty()) {

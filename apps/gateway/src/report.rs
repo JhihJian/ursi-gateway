@@ -28,7 +28,11 @@ pub fn check(config: &Config, plan: &Plan, formats: &[KnownFormat], listen: Sock
             .entries
             .first()
             .map_or(String::new(), |e| crate::redact::url(&e.base_url));
-        providers.push(format!("{} at {base_url}", u.name));
+        let off = match u.enabled {
+            true => "",
+            false => " (off)",
+        };
+        providers.push(format!("{} at {base_url}{off}", u.name));
         let vendor = u.provider.vendor().id;
         if !vendor.is_empty() {
             providers.push(format!("  vendor  {vendor}"));
@@ -93,7 +97,19 @@ pub fn check(config: &Config, plan: &Plan, formats: &[KnownFormat], listen: Sock
     row(&mut lines, "defaults", defaults.collect());
 
     let rules = plan.routes.rules().iter().map(|rule| {
-        let to: Vec<String> = rule.to.iter().map(ToString::to_string).collect();
+        let on = |provider: &str| {
+            plan.upstreams
+                .iter()
+                .any(|u| u.name == provider && u.enabled)
+        };
+        let to: Vec<String> = rule
+            .to
+            .iter()
+            .map(|c| match on(&c.provider) {
+                true => c.to_string(),
+                false => format!("{} (off)", c),
+            })
+            .collect();
         let how = match (rule.hedge, rule.to.len()) {
             (Some(_), _) => format!(" ({}, hedged)", rule.pick.name()),
             (None, 1) => String::new(),

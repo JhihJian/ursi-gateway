@@ -147,6 +147,9 @@ pub fn stand_in(config: &Config) -> Value {
         if let Some(base_url) = &p.base_url {
             put("base_url", base_url);
         }
+        if !p.enabled {
+            put("enabled", "false");
+        }
         (name.clone(), Value::Object(provider))
     });
     let mut root = serde_json::Map::new();

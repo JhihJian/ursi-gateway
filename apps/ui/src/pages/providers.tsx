@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useConfig, useProviders } from "@/hooks/queries";
+import { Switch } from "@/components/ui/switch";
+import { useConfig, useProviders, useSwitchProvider } from "@/hooks/queries";
 import type { MetricsWindow, Provider, ProviderWindowStats } from "@/lib/api";
 import { formatCount, formatMs, formatPercent, formatTps } from "@/lib/format";
 import { describeError } from "@/lib/query-client";
@@ -70,28 +71,51 @@ function ProviderCard({ provider: p, window: w }: { provider: Provider; window: 
   const [modelsOpen, setModelsOpen] = useState(false);
   const { data: config } = useConfig();
   const writable = config?.source === "file";
+  const toggle = useSwitchProvider(p.name);
   return (
-    <Card className="min-w-0 gap-5">
+    <Card className={`min-w-0 gap-5 ${p.enabled ? "" : "opacity-70"}`}>
       <CardHeader className="gap-1">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <ProviderIcon name={p.name} vendor={p.vendor} baseUrl={p.base_url} />
             <div className="min-w-0">
-              <CardTitle className="truncate text-base">{p.name}</CardTitle>
+              <div className="flex items-center gap-2">
+                <CardTitle className="truncate text-base">{p.name}</CardTitle>
+                {!p.enabled && (
+                  <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">
+                    off
+                  </Badge>
+                )}
+              </div>
               {p.vendor && p.vendor !== p.name && (
                 <div className="truncate text-xs text-muted-foreground">{p.vendor}</div>
               )}
             </div>
           </div>
-          {!gatewayKey && (
-            <Badge
-              variant="outline"
-              className="shrink-0 font-normal text-muted-foreground"
-              title="No key in the config: it gets none from the gateway, only each caller's own credentials (Authorization, x-api-key or x-goog-api-key) if they bring any beyond their gateway key"
-            >
-              <KeyRound /> No key
-            </Badge>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!gatewayKey && (
+              <Badge
+                variant="outline"
+                className="font-normal text-muted-foreground"
+                title="No key in the config: it gets none from the gateway, only each caller's own credentials (Authorization, x-api-key or x-goog-api-key) if they bring any beyond their gateway key"
+              >
+                <KeyRound /> No key
+              </Badge>
+            )}
+            <Switch
+              checked={p.enabled}
+              disabled={!writable || toggle.isPending}
+              onCheckedChange={(on) => toggle.mutate(on)}
+              aria-label={`Switch ${p.name} ${p.enabled ? "off" : "on"}`}
+              title={
+                !writable
+                  ? "The config has no file to write the switch into"
+                  : p.enabled
+                    ? "Writes enabled = false into the config and reloads: no request goes to it, its models are not listed, routes fall to their next candidate"
+                    : "Reloads with it on"
+              }
+            />
+          </div>
         </div>
         <div className="flex min-w-0 items-center gap-1 pt-1">
           <p className="truncate font-mono text-xs text-muted-foreground" title={p.base_url}>

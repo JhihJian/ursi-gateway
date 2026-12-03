@@ -189,20 +189,20 @@ impl App {
     }
 
     /// Every provider's models, as `/v1/models` lists them (`id`, `kind`,
-    /// `owned_by`), asking each provider now; and why each provider that did
-    /// not list is missing.
+    /// `owned_by`), asking each provider switched on now; and why each one
+    /// that did not list is missing.
     pub async fn models(&self) -> (Vec<Value>, Vec<String>) {
         let built = self.shared.current();
-        let models = Models::new(&built.plan.upstreams, built.plan.routes.clone());
+        let models = Models::new(built.plan.on(), built.plan.routes.clone());
         models.collect().await
     }
 
-    /// The report of `check --online`: one call to each provider with its
-    /// key, listing its models, and how it answered; and whether every one
-    /// of them did.
+    /// The report of `check --online`: one call to each provider switched
+    /// on with its key, listing its models, and how it answered; and whether
+    /// every one of them did.
     pub async fn probe(&self) -> (String, bool) {
         let built = self.shared.current();
-        let models = Models::new(&built.plan.upstreams, built.plan.routes.clone());
+        let models = Models::new(built.plan.on(), built.plan.routes.clone());
         let (providers, servers) = tokio::join!(models.probe(), mcp::probe(&built.plan.mcp));
         let probes: Vec<Probe> = providers.into_iter().chain(servers).collect();
         // Listing contacts the servers, so only here, never in `report`.

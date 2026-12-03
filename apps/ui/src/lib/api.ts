@@ -73,6 +73,8 @@ export interface Provider {
   kinds: Kind[];
   base_url: string;
   credentials: "gateway" | "client";
+  /** Whether it is switched on. An off one routes nothing: see `setProviderEnabled`. */
+  enabled: boolean;
   /** Since the gateway started. */
   requests: number;
   errors: number;
@@ -271,6 +273,8 @@ export interface RouteCandidate {
   /** The model it is sent; null when each request sends its own, as a glob's do. */
   model: string | null;
   weight: number;
+  /** Whether its provider is switched on; an off one is passed over. */
+  enabled: boolean;
   price: Price | null;
   seen: RouteSeen | null;
 }
@@ -579,6 +583,12 @@ export const api = {
   mcpOverview: (signal?: AbortSignal) => getJson<McpOverview>("/ui/api/mcp", signal),
   mcpTools: (name: string, refresh: boolean, signal?: AbortSignal) =>
     getJson<McpTools>(`/ui/api/mcp/${encodeURIComponent(name)}/tools${refresh ? "?refresh=true" : ""}`, signal),
+  /**
+   * Switch a provider on or off: `enabled = false` is written into its
+   * `[providers.NAME]` table (on again, the key is removed); a reload applies it.
+   */
+  setProviderEnabled: (name: string, enabled: boolean) =>
+    putJson(`/ui/api/providers/${encodeURIComponent(name)}`, { enabled }),
   /** Turn a tool server on or off, in the gateway's memory. */
   setServerEnabled: (name: string, enabled: boolean) =>
     putJson(`/ui/api/mcp/${encodeURIComponent(name)}`, { enabled }),

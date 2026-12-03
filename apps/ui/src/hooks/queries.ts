@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { api, getGatewayKey, subscribeGatewayKey, type Kind, type ProviderModelsSave } from "@/lib/api";
+import { toast } from "sonner";
+import { api, getGatewayKey, subscribeGatewayKey, type Kind, type ProviderModelsSave, type Providers } from "@/lib/api";
+import { describeError } from "@/lib/query-client";
 
 export const queryKeys = {
   overview: ["overview"] as const,
@@ -100,6 +102,36 @@ export function useSaveProviderModels(name: string) {
       queryClient.invalidateQueries({ queryKey: queryKeys.models });
       queryClient.invalidateQueries({ queryKey: queryKeys.config });
     },
+  });
+}
+
+/**
+ * Switches a provider on or off: written into the config file, then reloaded
+ * to apply it, so its models, routes and defaults follow. Shown at once,
+ * put back if the gateway refuses.
+ */
+export function useSwitchProvider(name: string) {
+  const queryClient = useQueryClient();
+  const set = (enabled: boolean) => (data: Providers | undefined) =>
+    data && { ...data, providers: data.providers.map((p) => (p.name === name ? { ...p, enabled } : p)) };
+  return useMutation({
+    mutationFn: async (enabled: boolean) => {
+      await api.setProviderEnabled(name, enabled);
+      return api.reload();
+    },
+    onMutate: (enabled) => queryClient.setQueryData<Providers>(queryKeys.providers, set(enabled)),
+    onError: (error, enabled) => {
+      queryClient.setQueryData<Providers>(queryKeys.providers, set(!enabled));
+      toast.error(`Couldn't switch ${name} ${enabled ? "on" : "off"}`, { description: describeError(error) });
+    },
+    onSuccess: (_reloaded, enabled) => {
+      toast.success(`${name} switched ${enabled ? "on" : "off"} and reloaded`);
+      // What follows from the switch: the models listed, the routes, the file.
+      for (const queryKey of [queryKeys.models, queryKeys.routes, queryKeys.config, ["provider-models", name]]) {
+        queryClient.invalidateQueries({ queryKey });
+      }
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.providers }),
   });
 }
 

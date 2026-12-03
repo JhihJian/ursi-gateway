@@ -272,6 +272,12 @@ fn with_plugins(
         }
         false => gateway,
     };
+    // Before routing: a request naming a provider switched off is refused
+    // rather than sent elsewhere under its name.
+    let gateway = match switched_off::plugin(plan, formats) {
+        Some(gate) => gateway.plugin(gate),
+        None => gateway,
+    };
     let gateway = gateway
         .plugin(routing(plan, formats, tool_loop.is_some()))
         .plugin(mcp_router);
@@ -299,6 +305,80 @@ fn with_plugins(
     // the plugins before chose.
     let gateway = gateway.plugin(requests::Charger::new(log.prices(), log.clone()));
     (gateway, closer, aggregate_closer)
+}
+
+/// Refuses a request that names a provider switched off, by its
+/// `provider/model` prefix: `403 provider_off`, as `/mcp/{name}` refuses a
+/// server switched off. A router that knows no such provider would send the
+/// whole name to the kind's default, as a model of its own; naming one
+/// switched off is a choice, not a fallback. `None` if every provider is on.
+mod switched_off {
+    use std::collections::HashSet;
+
+    use respan_gateway_core::{ClientContext, ErrorCode, Fault, Plugin, async_trait};
+    use respan_gateway_http::http::StatusCode;
+    use respan_gateway_http_faults::Status;
+    use respan_gateway_plugin_routing::Model;
+
+    use crate::compose::Plan;
+    use crate::formats::KnownFormat;
+
+    pub(super) fn plugin(plan: &Plan, formats: &[KnownFormat]) -> Option<Gate> {
+        let off: HashSet<String> = plan
+            .upstreams
+            .iter()
+            .filter(|u| !u.enabled)
+            .map(|u| u.name.clone())
+            .collect();
+        let reads: Vec<(String, Model)> = formats
+            .iter()
+            .map(|f| (f.name.clone(), f.model.clone()))
+            .collect();
+        (!off.is_empty()).then_some(Gate { off, reads })
+    }
+
+    pub(super) struct Gate {
+        off: HashSet<String>,
+        /// How a request of each format names its model.
+        reads: Vec<(String, Model)>,
+    }
+
+    impl std::fmt::Debug for Gate {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("SwitchedOff")
+                .field("off", &self.off)
+                .finish()
+        }
+    }
+
+    #[async_trait]
+    impl Plugin for Gate {
+        async fn on_client(
+            &self,
+            cx: &mut ClientContext,
+        ) -> Result<Option<respan_gateway_core::Response>, Fault> {
+            let Some((_, read)) = self
+                .reads
+                .iter()
+                .find(|(name, _)| cx.format() == name.as_str())
+            else {
+                return Ok(None);
+            };
+            // A request this format cannot read is routing's to refuse.
+            let Some(asked) = read.read(cx) else {
+                return Ok(None);
+            };
+            let named = asked.split_once('/').map(|(provider, _)| provider);
+            if let Some(provider) = named.filter(|provider| self.off.contains(*provider)) {
+                return Err(
+                    Fault::new(format!("the provider '{provider}' is switched off"))
+                        .with(ErrorCode("provider_off".into()))
+                        .with(Status(StatusCode::FORBIDDEN)),
+                );
+            }
+            Ok(None)
+        }
+    }
 }
 
 /// Video jobs' follow-ups, to the provider of each video format, by how
@@ -359,7 +439,8 @@ fn routes(
     let mut listed = None;
     // A relay lets its vendor answer, with the client's credentials.
     if !config.relay {
-        let models = Arc::new(Models::new(&plan.upstreams, plan.routes.clone()));
+        // An off provider's models are neither listed nor priced for routing.
+        let models = Arc::new(Models::new(plan.on(), plan.routes.clone()));
         // The router reads the listings: which provider lists a model, and
         // what it costs and can do. Learnt before a client lists.
         if config.plugins.routing.listings != Some(false) {

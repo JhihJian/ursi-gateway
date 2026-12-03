@@ -67,7 +67,9 @@ function ProvidersSummary() {
         <div className="grid gap-1.5">
           <CardTitle className="text-base">Providers</CardTitle>
           <CardDescription>
-            {providers ? `${providers.length} configured` : error ? `Couldn't load: ${describeError(error)}` : "Loading…"}
+            {providers
+              ? `${providers.length} configured${providers.some((p) => !p.enabled) ? `, ${providers.filter((p) => !p.enabled).length} off` : ""}`
+              : error ? `Couldn't load: ${describeError(error)}` : "Loading…"}
           </CardDescription>
         </div>
         <Button variant="ghost" size="sm" asChild>

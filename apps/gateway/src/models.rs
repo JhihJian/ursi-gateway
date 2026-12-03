@@ -79,8 +79,10 @@ pub struct Models {
 }
 
 impl Models {
-    pub fn new(upstreams: &[Upstream], routes: Arc<Routes>) -> Self {
-        let listings = upstreams.iter().map(|u| Listing {
+    /// Of `upstreams`, each provider's models; [`Plan::on`](crate::Plan::on)
+    /// leaves out the providers switched off.
+    pub fn new<'a>(upstreams: impl IntoIterator<Item = &'a Upstream>, routes: Arc<Routes>) -> Self {
+        let listings = upstreams.into_iter().map(|u| Listing {
             provider: u.name.clone(),
             source: u.provider.clone(),
             kinds: first_of_each_kind(u.entries.iter().map(|e| (e.kind, e.format.clone()))),

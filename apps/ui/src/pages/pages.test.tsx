@@ -44,6 +44,7 @@ const provider: Provider = {
   kinds: ["chat"],
   base_url: "https://api.anthropic.com",
   credentials: "client",
+  enabled: true,
   requests: 40,
   errors: 2,
   avg_latency_ms: 1250,
@@ -121,6 +122,60 @@ describe("ProvidersPage", () => {
     expect(screen.getByText(/Last 5 minutes · 0 requests/)).toBeInTheDocument();
     // A provider without samples shows a dash, not a zero.
     expect(screen.getAllByText("—")).toHaveLength(8);
+  });
+
+  it("switches a provider off and on, writing the config and reloading", async () => {
+    let enabled = true;
+    const calls = serveApi({
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [{ ...provider, enabled }] }),
+      "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
+      "PUT /ui/api/providers/anthropic": ({ init }) => {
+        enabled = JSON.parse(String(init.body)).enabled;
+        return new Response(null, { status: 204 });
+      },
+      "POST /ui/api/reload": () => json({ reloaded_at: "2026-10-13T09:31:00Z", restart_required: [] }),
+    });
+    renderPage(<ProvidersPage />);
+    await screen.findByRole("switch", { name: "Switch anthropic off" });
+
+    await userEvent.click(screen.getByRole("switch", { name: "Switch anthropic off" }));
+    await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Switch anthropic on" })).not.toBeChecked());
+    expect(await screen.findByText("off")).toBeInTheDocument();
+    const put = calls.find((c) => c.key === "PUT /ui/api/providers/anthropic");
+    expect(JSON.parse(String(put!.init.body))).toEqual({ enabled: false });
+    expect(calls.some((c) => c.key === "POST /ui/api/reload")).toBe(true);
+
+    await userEvent.click(screen.getByRole("switch", { name: "Switch anthropic on" }));
+    await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Switch anthropic off" })).toBeChecked());
+    expect(screen.queryByText("off")).not.toBeInTheDocument();
+  });
+
+  it("leaves the switch alone when the config is not a file", async () => {
+    serveApi({
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [provider] }),
+      "GET /ui/api/config": () => json({ source: "environment", path: null, placeholder: "…", text: "", format: "toml" }),
+    });
+    renderPage(<ProvidersPage />);
+    expect(await screen.findByRole("switch", { name: "Switch anthropic off" })).toBeDisabled();
+  });
+
+  it("puts the switch back when the gateway refuses", async () => {
+    const calls = serveApi({
+      "GET /ui/api/providers": () => json({ window: metricsWindow, providers: [provider] }),
+      "GET /ui/api/config": () => json({ source: "file", path: "./gateway.toml", placeholder: "…", text: "", format: "toml" }),
+      "PUT /ui/api/providers/anthropic": () => json({ error: { message: "gateway.toml: read-only file system", type: "config_unwritable" } }, 409),
+    });
+    renderPage(<ProvidersPage />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Switch anthropic off" }));
+    // Shown off at once, then back on: the PUT failed, so nothing changed.
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.key === "PUT /ui/api/providers/anthropic")).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByRole("switch", { name: "Switch anthropic off" })).toBeChecked(),
+    );
+    expect(screen.queryByText("off")).not.toBeInTheDocument();
+    expect(calls.some((c) => c.key === "POST /ui/api/reload")).toBe(false);
   });
 
   it("teaches how to add a provider when none are configured", async () => {

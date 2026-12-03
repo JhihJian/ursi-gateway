@@ -94,7 +94,9 @@ const providers = [
   ),
 ];
 
-// What the web UI turned off: "server" or "server/tool". In memory, as the gateway keeps it.
+// What the web UI switched off: a tool "server" or "server/tool", or a
+// "provider:NAME". In memory, as the gateway keeps the tools; a provider's is
+// written to the config in the gateway, and applied by the reload that follows.
 const switchedOff = new Set();
 
 // What `[providers.NAME.models]` holds, as the UI saves it: `include` (exact
@@ -1345,6 +1347,7 @@ const routesTable = {
       window: metricsWindow,
       providers: providers.map((p) => ({
         ...p,
+        enabled: !switchedOff.has(p.name),
         ...providerStats(p.name),
         window: windowStats(p.name),
       })),
@@ -1352,6 +1355,7 @@ const routesTable = {
   ...Object.fromEntries(providers.flatMap((p) => [
     [`GET /ui/api/providers/${p.name}/models`, providerModelsHandler(p.name)],
     [`PUT /ui/api/providers/${p.name}/models`, providerModelsHandler(p.name)],
+    [`PUT /ui/api/providers/${p.name}`, toggle(`provider:${p.name}`)],
   ])),
   "GET /ui/api/mcp": (_req, res) =>
     json(res, 200, {
@@ -1384,7 +1388,14 @@ const routesTable = {
     [`PUT /ui/api/mcp/${server.name}`, toggle(server.name)],
     ...server.tools.map((t) => [`PUT /ui/api/mcp/${server.name}/tools/${t.name}`, toggle(`${server.name}/${t.name}`)]),
   ])),
-  "GET /ui/api/routes": (_req, res) => json(res, 200, routes),
+  "GET /ui/api/routes": (_req, res) =>
+    json(res, 200, {
+      ...routes,
+      rules: routes.rules.map((rule) => ({
+        ...rule,
+        to: rule.to.map((c) => ({ ...c, enabled: !switchedOff.has(`provider:${c.provider}`) })),
+      })),
+    }),
   "GET /ui/api/routes/explain": (req, res) => {
     const q = new URL(req.url, "http://mock").searchParams;
     json(res, 200, explain(q.get("model") ?? "", q.get("kind") ?? "chat"));

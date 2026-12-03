@@ -61,12 +61,17 @@ function Candidate({ candidate, share, rank }: {
   return (
     <li className="grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-5 py-3 text-sm md:grid-cols-[1.5rem_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)] md:items-center">
       <span className="pt-0.5 font-mono text-xs text-muted-foreground md:pt-0">{rank}</span>
-      <span className="flex min-w-0 items-center gap-2">
+      <span className={`flex min-w-0 items-center gap-2 ${candidate.enabled ? "" : "opacity-60"}`}>
         <ProviderIcon name={candidate.provider} />
         <span className="font-medium">{candidate.provider}</span>
         <code className="min-w-0 truncate text-xs text-muted-foreground" title={candidate.target}>
           {candidate.model ?? templated(candidate.target) ?? "as asked"}
         </code>
+        {!candidate.enabled && (
+          <Badge variant="outline" className="font-normal text-muted-foreground" title="Switched off on the Providers page: passed over">
+            off
+          </Badge>
+        )}
         {share != null && <span className="ml-auto text-xs text-muted-foreground md:ml-0">{formatPercent(share)}</span>}
       </span>
       <span className="col-start-2 text-xs text-muted-foreground md:col-start-auto" title="Per million tokens: input / output">

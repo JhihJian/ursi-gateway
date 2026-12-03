@@ -1,6 +1,31 @@
 //! Targeted edits of the config file, its text read, one table changed and
 //! the text written back as it was, comments and all.
 
+/// Sets provider `name`'s `enabled` in TOML `text`, as `[providers.NAME]`'s
+/// `enabled`, and answers the text with it; every other byte stays as it
+/// is. Switched on again, the key is removed rather than written `true`,
+/// as on is the default. `Err` names the provider missing.
+pub fn enabled(text: &str, provider: &str, on: bool) -> Result<String, String> {
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.message().to_owned())?;
+    let Some(providers) = doc.get_mut("providers").and_then(|p| p.as_table_mut()) else {
+        return Err(format!("no [providers] table for '{provider}' to sit in"));
+    };
+    let Some(provider_table) = providers.get_mut(provider).and_then(|p| p.as_table_mut()) else {
+        return Err(format!("no [providers.{provider}] table"));
+    };
+    match on {
+        false => {
+            provider_table.insert("enabled", toml_edit::value(false));
+        }
+        true => {
+            provider_table.remove("enabled");
+        }
+    }
+    Ok(doc.to_string())
+}
+
 /// Sets provider `name`'s `models.include`/`exclude` in TOML `text`, as
 /// `[providers.NAME.models]`, and answers the text with it; every other
 /// byte stays as it is, comments included. A provider of no table yet gets
@@ -110,7 +135,33 @@ vendor = "groq"
     }
 
     #[test]
+    fn switching_off_writes_enabled_false_and_on_removes_it() {
+        let text =
+            "[providers.openai]\nvendor = \"openai\" # a comment\nkey = \"env:OPENAI_API_KEY\"\n";
+        let off = enabled(text, "openai", false).expect("edited");
+        assert_eq!(
+            off,
+            "[providers.openai]\nvendor = \"openai\" # a comment\nkey = \"env:OPENAI_API_KEY\"\nenabled = false\n"
+        );
+        let on = enabled(&off, "openai", true).expect("edited");
+        assert_eq!(on, text, "on again is the file as it was");
+    }
+
+    #[test]
     fn a_provider_of_no_table_is_an_error_that_names_it() {
+        let text = "[providers.openai]\nvendor = \"openai\"\n";
+        assert_eq!(
+            enabled(text, "groq", false),
+            Err("no [providers.groq] table".to_owned())
+        );
+        assert_eq!(
+            enabled("listen = 8080\n", "openai", false),
+            Err("no [providers] table for 'openai' to sit in".to_owned())
+        );
+    }
+
+    #[test]
+    fn models_of_a_provider_of_no_table_is_an_error_that_names_it() {
         let text = "[providers.openai]\nvendor = \"openai\"\n";
         assert_eq!(
             models(text, "groq", &[], &[]),

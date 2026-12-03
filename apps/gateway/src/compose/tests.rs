@@ -120,6 +120,42 @@ async fn a_provider_prefix_picks_the_provider_and_is_not_sent() {
     assert_eq!(models_asked(&b), ["gpt-4.1-mini"]);
 }
 
+/// A provider switched off (`enabled = false`) is checked and may be named
+/// by a route, but routes nothing: a route falls to its next candidate and
+/// the kind's default to a provider that is on, while a request naming it
+/// by `provider/model` is refused, not sent elsewhere under that name.
+#[tokio::test]
+async fn a_provider_switched_off_is_passed_over_by_routes_and_refused_by_name() {
+    let text = format!(
+        "{TWO}plugins = {{ routing = {{ default = \"a\" }} }}\n[routes.smart]\nto = [\"a/smart-a\", \"b/smart-b\"]\n"
+    );
+    let (gateway, a, b) =
+        local(&text.replace("a = { formats", "a = { enabled = false, formats")).await;
+    request(&gateway, "smart").await;
+    request(&gateway, "llama").await;
+    assert!(a.requests().is_empty(), "the off provider is never called");
+    assert_eq!(
+        models_asked(&b),
+        ["smart-b", "llama"],
+        "the route's next candidate, then the default that is on"
+    );
+
+    // Naming it is a choice, not a fallback.
+    let body = serde_json::json!({ "model": "a/gpt-4.1-mini", "messages": [{"role": "user", "content": "hi"}] });
+    let (response, _) = serve(&gateway, post("/v1/chat/completions", body.to_string())).await;
+    let (status, _, body) = read_whole(response).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body:?}");
+    let error: serde_json::Value =
+        serde_json::from_slice(&body.expect("error body")).expect("JSON");
+    assert_eq!(error["error"]["code"], "provider_off", "{error}");
+    assert_eq!(b.requests().len(), 2, "the refused one reached no provider");
+
+    // Switched back on, it takes its place again.
+    let (gateway, a, _) = local(&text).await;
+    request(&gateway, "smart").await;
+    assert_eq!(models_asked(&a), ["smart-a"]);
+}
+
 #[tokio::test]
 async fn a_vendor_routes_its_models_with_its_key() {
     let openai = FakeOpenAi::start().await;

@@ -50,7 +50,8 @@ pub struct Admin {
     auth_required: bool,
     /// Each provider, as `/ui/api/providers` lists it (`name`, `vendor`
     /// (string or null), `formats`, `kinds`, `base_url` (string),
-    /// `credentials` (`"gateway"` or `"client"`), and the counts), but its counts.
+    /// `credentials` (`"gateway"` or `"client"`), `enabled`, and the
+    /// counts), but its counts.
     providers: Vec<Value>,
     /// The formats served, as `/ui/api/routes` lists them.
     serve: Vec<Value>,
@@ -115,6 +116,7 @@ impl Admin {
                     "kinds": kinds,
                     "base_url": u.entries.first().map_or(String::new(), |e| crate::redact::url(&e.base_url)),
                     "credentials": if u.own_key { "gateway" } else { "client" },
+                    "enabled": u.enabled,
                 })
             })
             .collect();
@@ -188,6 +190,15 @@ impl Admin {
         self.respan = health;
         self
     }
+
+    /// Whether provider `name` is switched on; a name it does not know is
+    /// not.
+    fn provider_on(&self, name: &str) -> bool {
+        self.providers
+            .iter()
+            .find(|p| p["name"] == name)
+            .is_some_and(|p| p["enabled"] == true)
+    }
 }
 
 /// `/` to the UI, the UI's files, and the admin API behind `keys`.
@@ -196,6 +207,10 @@ pub fn router(admin: Arc<Admin>, keys: Arc<ClientKeys>) -> Router {
         .route("/ui/api/overview", get(overview))
         .route("/ui/api/providers", get(providers))
         .route("/ui/api/providers/series", get(provider_series))
+        .route(
+            "/ui/api/providers/{name}",
+            get(not_found).put(switch_provider),
+        )
         .route("/ui/api/statistics", get(statistics))
         .route(
             "/ui/api/providers/{name}/models",
@@ -326,7 +341,8 @@ fn respan_json(report: &respan_gateway_plugin_respan::Report) -> Value {
 /// `GET /ui/api/providers`: each provider as configured, with what it has
 /// served since the gateway started and what its kept requests say over the
 /// metrics window: the last five minutes, or less when the kept requests do
-/// not reach back that far (`window.seconds`, `window.capped`).
+/// not reach back that far (`window.seconds`, `window.capped`), and
+/// `enabled`: whether it is switched on ([`switch_provider`]).
 ///
 /// ```json
 /// {
@@ -335,7 +351,7 @@ fn respan_json(report: &respan_gateway_plugin_respan::Report) -> Value {
 ///     "name": "openai", "vendor": "openai",
 ///     "formats": ["openai-chat"], "kinds": ["chat"],
 ///     "base_url": "https://api.openai.com/v1",
-///     "credentials": "gateway",
+///     "credentials": "gateway", "enabled": true,
 ///     "requests": 120, "errors": 1, "avg_latency_ms": 812,
 ///     "input_tokens": 40000, "output_tokens": 3000,
 ///     "window": {
@@ -693,35 +709,89 @@ async fn save_provider_models(
             "the body is `{{\"include\": [...], \"exclude\": [...]}}`",
         );
     };
-    if !admin.providers.iter().any(|p| p["name"] == name.as_str()) {
-        let message = format!("no provider named '{name}'");
-        return auth::error(StatusCode::NOT_FOUND, "not_found_error", &message);
+    match edit_file(&admin, &name, |text| {
+        config_edit::models(text, &name, &body.include, &body.exclude)
+    }) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// Reads the config file under the edit lock, hands `edit` its text and
+/// writes the text it answers back in place, as it was, comments and all
+/// (a temp file, then a rename). `Err` is the response to give: an unknown
+/// provider `404` (as `edit` says), a config of no file or one it cannot
+/// write `409` (`config_unwritable`). It does not reload: the UI does after
+/// saving.
+fn edit_file(
+    admin: &Admin,
+    name: &str,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), Box<Response>> {
+    let refuse = |status: StatusCode, kind: &str, message: &str| {
+        Box::new(auth::error(status, kind, message))
+    };
+    if !admin.providers.iter().any(|p| p["name"] == name) {
+        return Err(refuse(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            &format!("no provider named '{name}'"),
+        ));
     }
     let Some(path) = admin.source.file_path() else {
-        let message = "the gateway's config comes from the environment or another source, not a file it can edit";
-        return auth::error(StatusCode::CONFLICT, "config_unwritable", message);
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "config_unwritable",
+            "the gateway's config comes from the environment or another source, not a file it can edit",
+        ));
     };
     let _guard = admin.edit_lock.lock();
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) => {
-            let message = format!("{}: {e}", path.display());
-            return auth::error(StatusCode::CONFLICT, "config_unwritable", &message);
-        }
+    let unwritable = |e: std::io::Error| {
+        refuse(
+            StatusCode::CONFLICT,
+            "config_unwritable",
+            &format!("{}: {e}", path.display()),
+        )
     };
-    let edited = config_edit::models(&text, &name, &body.include, &body.exclude);
-    let edited = match edited {
-        Ok(text) => text,
-        Err(e) => return auth::error(StatusCode::NOT_FOUND, "not_found_error", &e),
-    };
+    let text = std::fs::read_to_string(path).map_err(unwritable)?;
+    let edited = edit(&text).map_err(|e| refuse(StatusCode::NOT_FOUND, "not_found_error", &e))?;
     let temp = path.with_extension("toml.tmp");
     let wrote = std::fs::write(&temp, edited).and_then(|()| std::fs::rename(&temp, path));
-    if let Err(e) = wrote {
-        let _ = std::fs::remove_file(&temp);
-        let message = format!("{}: {e}", path.display());
-        return auth::error(StatusCode::CONFLICT, "config_unwritable", &message);
+    wrote.map_err(unwritable)
+}
+
+/// `PUT /ui/api/providers/{name}` with `{ "enabled": false }` switches
+/// provider `name` off (`true` on again): `enabled = false` is written into
+/// its `[providers.NAME]` table, for a reload to apply, and `204` answers.
+/// Switched off, no request goes to it: a route's candidate falls to its
+/// next, a `provider/model` prefix to the kind's default, and its models
+/// are neither listed nor picked. An unknown provider `404`; a config of
+/// no file `409` (`config_unwritable`); a body that says nothing `400`.
+/// It does not reload: the UI calls `POST /ui/api/reload` after switching.
+async fn switch_provider(
+    State(admin): State<Arc<Admin>>,
+    Path(name): Path<String>,
+    body: Result<Json<Switch>, JsonRejection>,
+) -> Response {
+    let enabled = match body {
+        Ok(Json(Switch { enabled })) => enabled,
+        Err(why) => {
+            return auth::error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                &format!(
+                    "the body is `{{\"enabled\": true|false}}`: {}",
+                    why.body_text()
+                ),
+            );
+        }
+    };
+    match edit_file(&admin, &name, |text| {
+        config_edit::enabled(text, &name, enabled)
+    }) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(response) => *response,
     }
-    StatusCode::NO_CONTENT.into_response()
 }
 
 /// The body of a switch: `{ "enabled": false }`.
@@ -789,7 +859,9 @@ async fn switch_tool(
 }
 
 /// `GET /ui/api/routes`: the formats served, each kind's default, the
-/// routes with each candidate's price and the router's record of it.
+/// routes with each candidate's price and the router's record of it, and
+/// whether the candidate's provider is switched on (`enabled`: an off one
+/// is passed over, [`switch_provider`]).
 ///
 /// ```json
 /// { "serve": [{ "format": "openai-chat", "kind": "chat", "endpoints": [".."] }],
@@ -798,7 +870,7 @@ async fn switch_tool(
 ///     "needs": [], "clients": [], "kinds": [], "fallback": true,
 ///     "hedge_ms": null, "tries": 1,
 ///     "to": [{ "target": "anthropic/claude-haiku-5-5", "provider": "anthropic",
-///       "model": "claude-haiku-5-5", "weight": 1,
+///       "model": "claude-haiku-5-5", "weight": 1, "enabled": true,
 ///       "price": { "input": 15, "output": 75 },
 ///       "seen": { "latency_ms": 840.2, "error_rate": 0, "calls": 12,
 ///         "failures": 0, "cooling": false } }] }] }
@@ -823,6 +895,7 @@ async fn routes(State(admin): State<Arc<Admin>>) -> Json<Value> {
                         "provider": c.provider,
                         "model": model,
                         "weight": c.weight,
+                        "enabled": admin.provider_on(&c.provider),
                         "price": null,
                         "seen": null,
                     });
@@ -901,7 +974,8 @@ struct Explain {
 ///
 /// `by.type` is `rule`, `named` (`provider/model`), `listed` (by the
 /// provider's model listing) or `default`; `mode` is `single`, `fallback` or `hedge`. A
-/// request no provider serves is `{ "by": null }`.
+/// request no provider serves is `{ "by": null }`; one naming a provider
+/// switched off is refused as the request is: `403 provider_off`.
 async fn explain(State(admin): State<Arc<Admin>>, Query(q): Query<Explain>) -> Response {
     let kind = q.kind.as_deref().unwrap_or("chat");
     let Some((kind, format)) = admin.kinds.iter().find(|(k, _)| *k == kind) else {
@@ -909,6 +983,19 @@ async fn explain(State(admin): State<Arc<Admin>>, Query(q): Query<Explain>) -> R
         return auth::error(StatusCode::BAD_REQUEST, "invalid_request_error", &message);
     };
     let model = q.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let off = model
+        .and_then(|m| m.split_once('/'))
+        .map(|(provider, _)| provider)
+        .filter(|provider| {
+            admin
+                .providers
+                .iter()
+                .any(|p| p["name"] == *provider && p["enabled"] == false)
+        });
+    if let Some(provider) = off {
+        let message = format!("the provider '{provider}' is switched off");
+        return auth::error(StatusCode::FORBIDDEN, "provider_off", &message);
+    }
     let ask = Ask {
         kind,
         format,
@@ -942,7 +1029,26 @@ async fn explain(State(admin): State<Arc<Admin>>, Query(q): Query<Explain>) -> R
         })
         .collect();
     let passed = planned.passed.iter();
-    let passed = passed.map(|(candidate, why)| json!({ "candidate": candidate, "why": why }));
+    // The router passes a switched-off provider over as one serving no such
+    // kind; the real reason is clearer. A candidate is `rule → provider`
+    // or `rule → provider/model`.
+    let off = |candidate: &str| {
+        let Some((_, target)) = candidate.split_once(" → ") else {
+            return false;
+        };
+        let provider = target.split('/').next().unwrap_or_default();
+        admin
+            .providers
+            .iter()
+            .any(|p| p["name"] == provider && p["enabled"] == false)
+    };
+    let passed = passed.map(|(candidate, why)| {
+        let why = match off(candidate) {
+            true => "switched off",
+            false => why,
+        };
+        json!({ "candidate": candidate, "why": why })
+    });
     Json(json!({
         "by": by,
         "pick": rule.map(|r| r.pick.name()),
@@ -1111,7 +1217,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::App;
-    use mockllm::FakeAnthropic;
+    use mockllm::{FakeAnthropic, FakeOpenAi};
 
     const TOOLS: &str = "[tools]\na = { url = \"http://a.test/mcp\" }\n";
 
@@ -1335,9 +1441,117 @@ mod tests {
         );
     }
 
+    /// A provider switched off from the admin API is `enabled = false` in the
+    /// file; a reload applies it: the provider is listed off, routes nothing
+    /// and `/v1/models` leaves its models out. Switched on, the key goes and
+    /// it is back.
+    #[tokio::test]
+    async fn a_provider_switched_off_is_written_to_the_config_file_and_applied_by_a_reload() {
+        let (openai, other) = (FakeOpenAi::start().await, FakeOpenAi::start().await);
+        let dir = std::env::temp_dir().join(format!("respan-test-switch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let path = dir.join("gateway.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[providers.openai]\nvendor = 'openai'\nbase_url = '{}'\nkey = 'sk'\n[providers.other]\nvendor = 'openai'\nbase_url = '{}'\nkey = 'sk'\n[plugins.routing]\nlistings = false\n",
+                openai.base_url(),
+                other.base_url(),
+            ),
+        )
+        .expect("written");
+        let load = {
+            let path = path.clone();
+            move || Config::load(&path)
+        };
+        let app = App::new(load().unwrap_or_else(|e| panic!("{e}")))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .reload_from(load);
+        let enabled = |listed: &Value, name: &str| {
+            listed["providers"]
+                .as_array()
+                .expect("providers")
+                .iter()
+                .find(|p| p["name"] == name)
+                .map_or(Value::Null, |p| p["enabled"].clone())
+        };
+        let (_, listed) = send(&app, Method::GET, "/ui/api/providers", "").await;
+        assert_eq!(enabled(&listed, "openai"), json!(true));
+
+        // Off: written, then applied by a reload.
+        let off = r#"{"enabled": false}"#;
+        let (status, _) = send(&app, Method::PUT, "/ui/api/providers/openai", off).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let text = std::fs::read_to_string(&path).expect("read back");
+        assert!(text.contains("enabled = false"), "{text}");
+        assert!(app.reload().is_ok());
+        let (_, listed) = send(&app, Method::GET, "/ui/api/providers", "").await;
+        assert_eq!(enabled(&listed, "openai"), json!(false));
+        assert_eq!(enabled(&listed, "other"), json!(true));
+        let (_, routes) = send(&app, Method::GET, "/ui/api/routes", "").await;
+        let defaults: Vec<String> = routes["defaults"]
+            .as_array()
+            .expect("defaults")
+            .iter()
+            .map(|d| d["provider"].as_str().expect("provider").to_owned())
+            .collect();
+        assert!(!defaults.contains(&"openai".to_owned()), "{routes}");
+
+        // A request naming it is refused; one not naming it goes to the
+        // default that is on.
+        other.answer(mockllm::Answer::text("hi"));
+        let named =
+            json!({ "model": "openai/gpt-x", "messages": [{ "role": "user", "content": "hi" }] });
+        let (status, refused) = send(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            &named.to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"]["code"], "provider_off", "{refused}");
+        let (status, explained) = send(
+            &app,
+            Method::GET,
+            "/ui/api/routes/explain?model=openai/gpt-x",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{explained}");
+        let plain = json!({ "model": "gpt-x", "messages": [{ "role": "user", "content": "hi" }] });
+        let (status, _) = send(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            &plain.to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        app.gateway().idle().await;
+        assert!(
+            openai.requests().is_empty(),
+            "the off provider is never called"
+        );
+        assert_eq!(other.requests().len(), 1, "the default that is on answers");
+
+        // On again: the key is gone, and so is the switch in the listing.
+        let on = r#"{"enabled": true}"#;
+        let (status, _) = send(&app, Method::PUT, "/ui/api/providers/openai", on).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let text = std::fs::read_to_string(&path).expect("read back");
+        assert!(!text.contains("enabled"), "{text}");
+        let (status, _) = send(&app, Method::PUT, "/ui/api/providers/nope", off).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = send(&app, Method::PUT, "/ui/api/providers/openai", "{}").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_models_save_is_written_to_the_config_file() {
-        let dir = std::env::temp_dir().join(format!("respan-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("respan-test-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temp dir");
         let path = dir.join("gateway.toml");
         std::fs::write(
