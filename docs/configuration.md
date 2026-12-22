@@ -87,10 +87,10 @@ that kind.
 A provider is a `vendor` with its key, or any compatible endpoint given
 `formats` and a `base_url`. The vendors are `openai`, `anthropic`, `gemini`,
 `respan`, `typesafe`, `groq`, `deepseek`, `openrouter`, `xai`, `mistral`,
-`together`, `fireworks`, `ollama`, `azure`, `vllm`, `cloudflare`, `cerebras`,
+`minimax`, `together`, `fireworks`, `ollama`, `azure`, `bedrock`, `vllm`, `cloudflare`, `cerebras`,
 `perplexity`, `deepinfra`, `empiriolabs`, `phonic`, `morph`, `stepfun`, `qwen`,
-`baseten`, `concentrate`, `primeintellect`, `zai`, `deeprelay` and `opencode`.
-Each vendor's tier, key, formats and base URL are in [Vendors](vendors.md).
+`baseten`, `concentrate`, `primeintellect`, `zai`, `deeprelay`, `bfl`, `elevenlabs`, `vidu`, `runway`, `ideogram`, `subquadratic` and `opencode`. Each vendor's tier, key, formats and
+base URL are in [Vendors](vendors.md).
 
 For [OpenCode Zen](vendors.md#opencode-zen), choose a format supported by
 the model you use. For example, to use a Chat Completions model:
@@ -165,7 +165,9 @@ address**, so nobody who can reach it spends your provider keys.
 A key may be named, may be `admin` (needed for the admin API under
 `/ui/api/`), and may be limited to certain `tools` (`server__tool` globs;
 `[]` for none). A limited key reaches MCP servers only through `/mcp`,
-never `/mcp/{name}`, which offers all of a server's tools. Browser apps on other
+never `/mcp/{name}`, which offers all of a server's tools. It has a server's
+prompts and resources only if its `tools` take in the whole server
+(`github__*`, not `github__search`). Browser apps on other
 origins need a `cors = { origins = [...] }` entry.
 
 ## Routing
@@ -180,7 +182,8 @@ A request's model goes, in order, to:
 5. otherwise, the default provider for that kind of request.
 
 A route's `to` is a candidate or a list: `provider`, `provider/model`, or
-`provider/{model}`. `pick` orders the candidates: `first`, `cheapest`,
+`provider/{model}`. Each target may appear only once, regardless of its
+`weight`. `pick` orders the candidates: `first`, `cheapest`,
 `fastest`, `weighted` or `random`. `needs = ["tools"]` drops models that
 lack a capability, and `when` limits a route to certain client keys or
 kinds. A failed candidate falls back to the next (`tries`, `backoff`), and

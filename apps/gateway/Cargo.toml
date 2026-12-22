@@ -75,10 +75,11 @@ toml.workspace = true
 toml_edit = "0.22"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "process", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
-webbrowser = "1"
+webbrowser = { version = "1", features = ["hardened"] }
 
 [dev-dependencies]
 uuid.workspace = true
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 futures.workspace = true
 mockllm = { git = "https://github.com/lihe07/mockllm", rev = "26cf441" }
 reqwest.workspace = true

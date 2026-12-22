@@ -9,6 +9,7 @@ export type Kind =
   | "speech"
   | "embedding"
   | "decision"
+  | "segmentation"
   | "video"
   | "mcp"
   | "passthrough";
@@ -184,6 +185,19 @@ export interface Statistics {
   points: (UsagePoint | null)[];
   /** A row per provider × model the window knows, busiest last. */
   models: ModelUsageSeries[];
+}
+
+/** What `GET /ui/api/clients` answers for one client key. */
+export interface ClientUsage {
+  /** The key's name, as the config's `client_keys` names it. */
+  name: string;
+  requests: number;
+  errors: number;
+  avg_latency_ms: number | null;
+  input_tokens: number;
+  output_tokens: number;
+  /** Total cost in US dollars; present when `prices:` is configured. */
+  cost_usd?: number;
 }
 
 /** An MCP server the gateway fronts, served to clients at `endpoint`. */
@@ -580,6 +594,8 @@ export const api = {
     getJson<ProvidersSeries>(`/ui/api/providers/series?minutes=${minutes}`, signal),
   statistics: (minutes: number, signal?: AbortSignal) =>
     getJson<Statistics>(`/ui/api/statistics?minutes=${minutes}`, signal),
+  clients: (signal?: AbortSignal) =>
+    getJson<{ clients: ClientUsage[] }>("/ui/api/clients", signal).then((r) => r.clients),
   mcpOverview: (signal?: AbortSignal) => getJson<McpOverview>("/ui/api/mcp", signal),
   mcpTools: (name: string, refresh: boolean, signal?: AbortSignal) =>
     getJson<McpTools>(`/ui/api/mcp/${encodeURIComponent(name)}/tools${refresh ? "?refresh=true" : ""}`, signal),

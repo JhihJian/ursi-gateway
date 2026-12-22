@@ -11,7 +11,7 @@ use respan_gateway_sse::event_data;
 use serde_json::{Map, Value, json};
 
 use super::encode::rekey;
-use super::{FINISH, Fields, SIGNED, extra_usage, take_signature, usage_of};
+use super::{Fields, SIGNED, extra_usage, finish_of, take_signature, usage_of};
 
 /// Decodes chunks and whole bodies of OpenAI Chat into events, as the
 /// module says.
@@ -105,6 +105,21 @@ impl OpenAiDecoder {
     fn open_block(&self, key: &Key) -> Option<u32> {
         let at = self.blocks.iter().position(|b| b.open && b.key == *key);
         at.and_then(|at| u32::try_from(at).ok())
+    }
+
+    /// End the open call of `key` if it is another call than `id`: a vendor
+    /// may start each call at the same `index`, telling them apart by id
+    /// alone. A call's later entries name no id, so they go to the new one.
+    fn end_call_of_other_id(&mut self, key: &Key, id: &str, out: &mut Vec<Output>) {
+        let Some(block) = self.open_block(key) else {
+            return;
+        };
+        if let Some(open) = self.blocks.get_mut(block as usize)
+            && open.call_id.as_deref().is_some_and(|open_id| open_id != id)
+        {
+            open.open = false;
+            out.push(Output::block_end(block));
+        }
     }
 
     /// The number of the tool call `call` is of: its `index`, else, for a
@@ -221,6 +236,12 @@ impl OpenAiDecoder {
         let Some(first) = first_choice(v) else {
             return Ok(());
         };
+        if first["error"].is_object() {
+            // The chunk goes as it came, as an event's data does.
+            let raw = respan_gateway_sse::event(None, v.to_string());
+            let wrapped = json!({ "error": first["error"] });
+            return Err(error_event(raw.as_bytes(), &wrapped));
+        }
         let body = &first[key];
         let calls = tool_calls(body);
         if let Some(rest) = choice_leftovers(first, key, calls.is_some()) {
@@ -261,6 +282,9 @@ impl OpenAiDecoder {
         }
         for call in calls.into_iter().flatten() {
             let key = Key::Call(self.call_index(&call));
+            if let Some((id, _)) = &call.start {
+                self.end_call_of_other_id(&key, id, out);
+            }
             let block = match (call.start, self.open_block(&key)) {
                 (Some((id, name)), None) => {
                     let next = u32::try_from(self.blocks.len()).unwrap_or(u32::MAX);
@@ -283,7 +307,7 @@ impl OpenAiDecoder {
             self.close(out);
             // A call the request forced finishes as "stop" at OpenAI; a
             // response that made calls ends in tool use all the same.
-            let finish = match (FINISH.finish(reason), self.called) {
+            let finish = match (finish_of(reason), self.called) {
                 (Finish::Stop, true) => Finish::ToolUse,
                 (finish, _) => finish,
             };
@@ -360,8 +384,10 @@ fn choice_index(choice: &Value) -> u64 {
 
 /// The first choice, if it is index 0: the conversation's.
 fn first_choice(v: &Value) -> Option<&Value> {
-    let choice = v["choices"].get(0)?;
-    (choice_index(choice) == 0).then_some(choice)
+    v["choices"]
+        .as_array()?
+        .iter()
+        .find(|choice| choice_index(choice) == 0)
 }
 
 /// The first choice without what the kind has: its text, tool calls

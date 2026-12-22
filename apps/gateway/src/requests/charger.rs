@@ -66,7 +66,7 @@ impl Plugin for Charger {
                     },
                     // The list prices tokens, not seconds of audio: a
                     // session's worth stays unestimated.
-                    Used::Seconds(_) => return,
+                    Used::Seconds(_) | Used::Duration(_) => return,
                 };
                 let minute = epoch_minute();
                 if let Some(worth) = prices.worth(&model, minute, tokens) {

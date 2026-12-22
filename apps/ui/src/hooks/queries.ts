@@ -7,6 +7,7 @@ import { describeError } from "@/lib/query-client";
 export const queryKeys = {
   overview: ["overview"] as const,
   providers: ["providers"] as const,
+  clients: ["clients"] as const,
   routes: ["routes"] as const,
   requests: ["requests"] as const,
   request: (id: string) => ["request", id] as const,
@@ -52,6 +53,15 @@ export function useStatistics(minutes: number) {
     queryKey: ["statistics", minutes] as const,
     queryFn: ({ signal }) => api.statistics(minutes, signal),
     refetchInterval: 30_000,
+  });
+}
+
+/** Each client key's requests and what they spent. */
+export function useClients() {
+  return useQuery({
+    queryKey: queryKeys.clients,
+    queryFn: ({ signal }) => api.clients(signal),
+    refetchInterval: 10_000,
   });
 }
 

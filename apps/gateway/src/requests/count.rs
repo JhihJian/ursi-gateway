@@ -25,6 +25,7 @@ pub(super) fn all(cx: &mut ClientContext, entry: &Arc<Entry>) -> Result<(), Faul
                     usage.cache_write_input_tokens += t.cache_write_input_tokens;
                 }
                 Used::Seconds(seconds) => *usage.seconds.get_or_insert(0.0) += seconds,
+                Used::Duration(duration) => *usage.seconds.get_or_insert(0.0) += duration.total(),
             }
         }),
     )
